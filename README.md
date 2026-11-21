@@ -6,6 +6,17 @@
 
 ---
 
+## 实机演示视频（全片由 AGY Studio 自己调用工具录制、配音与合成）
+
+- 🎬 **[点击观看 / 下载 3 分钟完整实机演示视频（1080×1920 60fps · 含 Gemini TTS 配音与硬字幕）](https://github.com/zou-handy/agy-studio/releases/download/v0.1.0/agy_studio_demo_final.mp4)**
+- 16 宫格核心画面预览（模型与周限额面板 · 双语思维链与热更新 · 框选引用与清后台草稿保留 · ColorOS 迷你小窗）：
+
+<p align="center">
+  <img src="docs/preview_16grid.jpg" width="68%" alt="AGY Studio 16-frame real device preview" />
+</p>
+
+---
+
 ## 为什么做这个项目，以及它是给谁用的？
 
 最近大厂都在推云端常驻 Personal Agent（例如 **Meta Muse**、**OpenAI Dots**、**Claude Duet**），但它们都跑在封闭的云端沙箱里：长期算下来成本高，**云端数据中心 IP 容易触发不少闭源产品和目标站点的风控校验**，而且云端沙箱天生碰不到你手机里的日常网络、本地传感器和已登录浏览器状态。
