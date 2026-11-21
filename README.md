@@ -35,12 +35,12 @@
 
 在开源前和开源后我们系统调研了同赛道成熟方案，**如果你要的是开箱即用的通用成品，请优先使用下面两个项目**：
 
-- **[T3 Code](https://github.com/pingdotgg/t3code)**（MIT）：非常成熟的多 Agent 控制平面（支持 Claude Code、Codex、Antigravity、DSH ACP 等），提供桌面端、本地 Web 端、iOS/Android 客户端、Git worktree 与远程穿透。适合想要多 Agent 统一协作和成品级体验的开发者。
+- **[T3 Code](https://github.com/pingdotgg/t3code)**（MIT）：同样不自建 Harness、直接透传官方 ACP/CLI，是非常成熟的多 Agent 控制平面（支持 Claude Code、Codex、Antigravity、DSH ACP 等），提供 Electron 桌面端、本地 Web 端（`npx t3`）、iOS/Android 远程客户端与远程穿透。其重心在**桌面/服务器多项目 Git Worktree 并发编码**，前端是编译打包的 React + Vite 成品（Agent 仅可注入 Custom CSS 或沙箱预览卡片，无法直接热改本体交互与后端路由），手机 App 仅作远程遥控而不承载本地 Linux 宿主。
 - **[DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) + [dsh-Go](https://github.com/ccch1mneyyy/dsh-Go)**：基于 Cordis 微内核的“一切皆插件”生态，拥有庞大的 Web 插件与移动端客户端生态，社区也已有 `dsh-antigravity-acp`、`dsh-agy-link` 等接入 Antigravity 的插件。适合重度依赖 DSH 插件生态、需要多账号池化或自由替换工具链的用户。
-- **AGY Studio（本仓库）的边界**：它不是对标上述项目的通用产品，而是一个**面向单人单 Agent（原生 `agy acp`）的极简座舱模板**：
-  - 后端是零第三方依赖的纯 Python 标准库（常驻约 `14.5 MB`），只耦合标准 ACP 协议，不引入第二套 Agent 框架，上游更新维护负担低；
-  - 前端是零构建的纯 HTML/CSS/JS（无 Node/Vite/APK 编译打包链），可直接在手机上让 Agent 改 `static/` 代码，`<50ms` 刷新生效；
-  - 附带一套经过 16 天真机验证的国产 ROM（ColorOS 16）免 Root 低功耗保活账本，以及机房/公用电脑一线零残留协同实践。
+- **AGY Studio（本仓库）的边界**：不与上述通用产品正面竞争，定位是**面向 Android 手机本机 7×24 托管 + 零构建本体热改的个人 `agy acp` 座舱模板**：
+  - **对比 T3 Code Web 端**：T3 Code Web 端是面向桌面多仓库 Worktree 并发的编译型成品；AGY Studio 是面向手机本机竖屏宿主的零构建薄壳——后端仅 `14.5 MB` 纯 Python 标准库（零 Node / 零 `systemd` 依赖），前端纯 HTML/CSS/JS，可直接在手机上让 Agent 修改软件本体交互与后端路由，`<50ms` 刷新生效；
+  - **原汁原味保留 `agy` 能力**：只耦合标准 ACP 协议，不引入第二套框架，原生支持 Swarm 蜂群控制、官方双池周限额与双语思考链早停；
+  - **真机宿主机实战账本**：附带经过 16 天实测的国产 ROM（ColorOS 16）免 Root `1×1` 零功耗保活方案，以及机房/公用电脑一线零残留协同实践。
 
 ---
 
