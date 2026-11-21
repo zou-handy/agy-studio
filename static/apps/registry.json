@@ -1,0 +1,14 @@
+[
+  {
+    "id": "edge-tabs",
+    "name": "Browser Tabs Sniffer",
+    "desc": "Inspect local CDP 9222 tabs",
+    "url": "/apps/edge-tabs.html"
+  },
+  {
+    "id": "canvas-lab",
+    "name": "Interactive Canvas Lab",
+    "desc": "Zero-build HTML5 interactive lab demo",
+    "url": "/apps/canvas-lab.html"
+  }
+]

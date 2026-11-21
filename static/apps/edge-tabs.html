@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>隔壁 Tab 嗅探器 · Pocket Tabbit</title>
+  <style>
+    :root[data-theme="dark"] {
+      --bg: #151517;
+      --surface: #212123;
+      --surface-2: #2c2c2e;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #e5e7eb;
+      --text-strong: #f8fafc;
+      --text-sub: #b6bac4;
+      --text-muted: #858a96;
+      --primary: #679efe;
+      --primary-bg: rgba(103, 158, 254, 0.14);
+      --primary-solid: #4d6bfe;
+      --ok: #6dd58c;
+      --warn: #facc15;
+    }
+    :root[data-theme="light"] {
+      --bg: #ffffff;
+      --surface: #f5f6f8;
+      --surface-2: #ebedf2;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.15);
+      --text: #1f2329;
+      --text-strong: #0f172a;
+      --text-sub: #4b5563;
+      --text-muted: #7b818f;
+      --primary: #4d6bfe;
+      --primary-bg: rgba(77, 107, 254, 0.10);
+      --primary-solid: #4d6bfe;
+      --ok: #15803d;
+      --warn: #b45309;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 14px 14px 28px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    .hero-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 15px;
+      margin-bottom: 14px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface-2);
+      color: var(--text-sub);
+    }
+    .badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+    .badge.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    h2 { margin: 0 0 4px; font-size: 16.5px; color: var(--text-strong); }
+    .sub { margin: 0 0 12px; font-size: 12.8px; color: var(--text-muted); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 14px;
+      border-radius: 11px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text-strong);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.1s ease, background 0.15s ease;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn.primary {
+      background: var(--primary-solid);
+      border-color: transparent;
+      color: #ffffff;
+    }
+    .search-bar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .search-input {
+      flex: 1;
+      padding: 9px 13px;
+      border-radius: 11px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-strong);
+      font-size: 13.5px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--primary); }
+    .tabs-list { display: flex; flex-direction: column; gap: 9px; }
+    .tab-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 13px;
+      transition: border-color 0.15s ease;
+    }
+    .tab-card:hover { border-color: var(--border-strong); }
+    .tab-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .tab-domain {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--primary);
+      background: var(--primary-bg);
+      padding: 2px 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .tab-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-strong);
+      word-break: break-word;
+      margin-bottom: 3px;
+    }
+    .tab-url {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 9px;
+    }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text-sub);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .chip:active { background: var(--primary-bg); color: var(--primary); border-color: var(--primary); }
+    .empty-box {
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: 14px;
+      padding: 18px 15px;
+      color: var(--text-sub);
+      font-size: 13px;
+    }
+    .empty-box code {
+      background: var(--surface-2);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 12px;
+      color: var(--text-strong);
+    }
+  </style>
+</head>
+<body>
+  <div class="hero-card">
+    <div class="status-row">
+      <span class="badge warn" id="cdp-badge"><span class="dot"></span><span id="cdp-status-text">正在探测本机 Edge 9222…</span></span>
+      <button class="btn" id="refresh-btn" type="button" style="padding:5px 11px;font-size:12px">↻ 重新嗅探</button>
+    </div>
+    <h2>🕸️ 隔壁 Tab 嗅探器 · Pocket Tabbit</h2>
+    <p class="sub">把同一个 Edge 浏览器里所有已登录标签页变成 Agent 的零授权共享内存（复用已有登录态，零风控）。</p>
+    <div class="btn-row">
+      <button class="btn primary" id="wake-edge-btn" type="button">⚡ 让 Agent 唤醒连接 Edge 9222 并抓取当前所有标签页</button>
+      <button class="btn" id="digest-all-btn" type="button">🧠 总结我打开的所有页面</button>
+    </div>
+  </div>
+
+  <div class="search-bar" id="filter-bar" style="display:none">
+    <input class="search-input" id="filter-input" type="search" placeholder="筛选标签页标题或域名…" />
+  </div>
+
+  <div class="tabs-list" id="tabs-container"></div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      if (params.get('theme')) document.documentElement.setAttribute('data-theme', params.get('theme'));
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'agy_theme') {
+          document.documentElement.setAttribute('data-theme', ev.data.theme);
+        }
+      });
+      parent.postMessage({ type: 'agy_ping_host' }, '*');
+
+      function dispatchToHost(prompt) {
+        parent.postMessage({ type: 'agy_send_to_agent', prompt: String(prompt || ''), closeDrawer: true }, '*');
+      }
+      window.sendToAgent = dispatchToHost;
+
+      function esc(s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+
+      function hostOf(u) {
+        try { return new URL(u).hostname.replace(/^www\./, '') || 'local'; }
+        catch (_) { return 'tab'; }
+      }
+
+      let allTabs = [];
+      let sourceLabel = '';
+
+      function renderTabs() {
+        const q = (document.getElementById('filter-input').value || '').trim().toLowerCase();
+        const box = document.getElementById('tabs-container');
+        const filtered = allTabs.filter((t) => {
+          if (!q) return true;
+          return (t.title || '').toLowerCase().includes(q) || (t.url || '').toLowerCase().includes(q);
+        });
+
+        if (!allTabs.length) return;
+        box.innerHTML = '';
+        if (!filtered.length) {
+          box.innerHTML = '<div class="empty-box">没有匹配的标签页。</div>';
+          return;
+        }
+        for (const t of filtered) {
+          const card = document.createElement('div');
+          card.className = 'tab-card';
+          const title = t.title || '未命名标签页';
+          const url = t.url || '';
+          card.innerHTML =
+            `<div class="tab-top">` +
+              `<div class="tab-title">${esc(title)}</div>` +
+              `<span class="tab-domain">${esc(hostOf(url))}</span>` +
+            `</div>` +
+            `<div class="tab-url">${esc(url)}</div>` +
+            `<div class="chip-row"></div>`;
+          const row = card.querySelector('.chip-row');
+
+          const actions = [
+            {
+              label: '📖 精读此页 DOM',
+              prompt: `请通过本机 Edge CDP (127.0.0.1:9222) 直接读取标签页「${title}」(${url}) 的正文内容（复用已有登录态，不要重开新窗口），用结论先行的方式提炼核心要点。`,
+            },
+            {
+              label: '📥 存入 IMA 知识库',
+              prompt: `请通过本机 Edge CDP (127.0.0.1:9222) 提取标签页「${title}」(${url}) 的核心内容，并调用 ima-skill 整理归档进我的 IMA 知识库。`,
+            },
+            {
+              label: '💬 结合社恐副驾驶回话',
+              prompt: `请通过本机 Edge CDP (127.0.0.1:9222) 查看标签页「${title}」(${url}) 的上下文，并结合 social-graph-copilot 帮我拟定自然得体的回复方案。`,
+            },
+          ];
+          for (const act of actions) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'chip';
+            b.textContent = act.label;
+            b.onclick = () => dispatchToHost(act.prompt);
+            row.appendChild(b);
+          }
+          box.appendChild(card);
+        }
+      }
+
+      async function probeTabs() {
+        const badge = document.getElementById('cdp-badge');
+        const statusTxt = document.getElementById('cdp-status-text');
+        const box = document.getElementById('tabs-container');
+        const filterBar = document.getElementById('filter-bar');
+        statusTxt.textContent = '正在嗅探 Edge 9222…';
+
+        // 1. Try live /api/edge_tabs endpoint
+        try {
+          const r = await fetch('/api/edge_tabs?t=' + Date.now(), { cache: 'no-store' });
+          if (r.ok) {
+            const data = await r.json();
+            if (data && data.connected && Array.isArray(data.tabs)) {
+              allTabs = data.tabs.filter((t) => t.type === 'page' && !/^devtools:\/\//.test(t.url || ''));
+              badge.className = 'badge ok';
+              statusTxt.textContent = `CDP 9222 实时在线 · ${allTabs.length} 个网页标签`;
+              filterBar.style.display = allTabs.length > 2 ? 'flex' : 'none';
+              if (allTabs.length) {
+                renderTabs();
+              } else {
+                box.innerHTML = '<div class="empty-box">Edge 9222 已连通，当前暂无打开的普通网页标签。</div>';
+              }
+              return;
+            }
+          }
+        } catch (_) {}
+
+        // 2. Graceful fallback: check static snapshot written by Agent (`/apps/edge_tabs_snapshot.json`)
+        try {
+          const snap = await fetch('/apps/edge_tabs_snapshot.json?t=' + Date.now(), { cache: 'no-store' });
+          if (snap.ok) {
+            const rawList = await snap.json();
+            const arr = Array.isArray(rawList) ? rawList : (rawList.tabs || []);
+            allTabs = arr.filter((t) => (!t.type || t.type === 'page') && !/^devtools:\/\//.test(t.url || ''));
+            if (allTabs.length) {
+              badge.className = 'badge ok';
+              statusTxt.textContent = `已加载最新快照 · ${allTabs.length} 个标签页`;
+              filterBar.style.display = allTabs.length > 2 ? 'flex' : 'none';
+              renderTabs();
+              return;
+            }
+          }
+        } catch (_) {}
+
+        // 3. Clean instructional guide before server reload or when Edge is sleeping
+        allTabs = [];
+        filterBar.style.display = 'none';
+        badge.className = 'badge warn';
+        statusTxt.textContent = 'Edge 9222 待唤醒（或待服务平滑重载）';
+        box.innerHTML = `
+          <div class="empty-box">
+            <div style="font-weight:600;color:var(--text-strong);margin-bottom:6px">✦ 一键打通隔壁标签页共享内存</div>
+            <div style="margin-bottom:8px">点击上方蓝色的 <strong>「⚡ 让 Agent 唤醒连接 Edge 9222 并抓取当前所有标签页」</strong>：</div>
+            <ul style="margin:0;padding-left:18px;line-height:1.65">
+              <li>Agent 会自动调用 <code>/root/connect_mobile_edge.sh</code> 在右上角迷你小窗 (<code>state=2</code>) 无感挂载 Edge <code>9222</code>；</li>
+              <li>实时导出标签页列表至本面板并为你提炼重点，全程无需复制粘贴 URL 或重新登录！</li>
+            </ul>
+          </div>`;
+      }
+
+      document.getElementById('refresh-btn').onclick = probeTabs;
+      document.getElementById('filter-input').oninput = renderTabs;
+
+      document.getElementById('wake-edge-btn').onclick = () => {
+        dispatchToHost(
+          '请运行 `/root/connect_mobile_edge.sh` 确保本机 Microsoft Edge 挂载到 `127.0.0.1:9222`（保持右上角 `state=2` 迷你小窗不挡屏），读取 `http://127.0.0.1:9222/json/list` 当前打开的所有页面，把原始 JSON 保存到 `/root/agy_acp_pwa/static/apps/edge_tabs_snapshot.json` 供微应用展示，并用精简列表汇报我当前打开了哪些标签页。'
+        );
+      };
+
+      document.getElementById('digest-all-btn').onclick = () => {
+        dispatchToHost(
+          '请通过本机 Edge CDP (`127.0.0.1:9222`) 查看我当前打开的非后台标签页，挑出最有价值的 1~3 个页面读取正文并做跨标签页综合摘要。'
+        );
+      };
+
+      probeTabs();
+    })();
+  </script>
+</body>
+</html>

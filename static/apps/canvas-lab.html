@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>实时函数与概率分布画板 · Canvas Lab</title>
+  <style>
+    :root[data-theme="dark"] {
+      --bg: #151517;
+      --surface: #212123;
+      --surface-2: #2c2c2e;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #e5e7eb;
+      --text-strong: #f8fafc;
+      --text-sub: #b6bac4;
+      --text-muted: #858a96;
+      --primary: #679efe;
+      --primary-bg: rgba(103, 158, 254, 0.16);
+      --primary-solid: #4d6bfe;
+      --accent-2: #6dd58c;
+      --grid-line: rgba(255, 255, 255, 0.06);
+    }
+    :root[data-theme="light"] {
+      --bg: #ffffff;
+      --surface: #f5f6f8;
+      --surface-2: #ebedf2;
+      --border: rgba(15, 23, 42, 0.08);
+      --border-strong: rgba(15, 23, 42, 0.15);
+      --text: #1f2329;
+      --text-strong: #0f172a;
+      --text-sub: #4b5563;
+      --text-muted: #7b818f;
+      --primary: #4d6bfe;
+      --primary-bg: rgba(77, 107, 254, 0.12);
+      --primary-solid: #4d6bfe;
+      --accent-2: #15803d;
+      --grid-line: rgba(15, 23, 42, 0.06);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 14px 14px 26px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", sans-serif;
+      font-size: 14px;
+    }
+    .seg-tabs {
+      display: flex;
+      gap: 5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 4px;
+      border-radius: 12px;
+      margin-bottom: 12px;
+    }
+    .seg-btn {
+      flex: 1;
+      padding: 7px 8px;
+      border: none;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12.8px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .seg-btn.active {
+      background: var(--primary-solid);
+      color: #ffffff;
+    }
+    .canvas-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    canvas {
+      width: 100%;
+      height: 230px;
+      display: block;
+      border-radius: 10px;
+      background: var(--bg);
+    }
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 7px;
+      margin-top: 10px;
+    }
+    .stat-box {
+      background: var(--surface-2);
+      border-radius: 10px;
+      padding: 8px 9px;
+      text-align: center;
+    }
+    .stat-k { font-size: 11px; color: var(--text-muted); }
+    .stat-v {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-strong);
+      margin-top: 2px;
+    }
+    .controls-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 13px;
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .ctrl-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .ctrl-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--text-sub);
+      font-weight: 600;
+    }
+    .ctrl-val {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      color: var(--primary);
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--primary-solid);
+      margin: 0;
+    }
+    .action-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .btn {
+      flex: 1;
+      min-width: 150px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-strong);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn.primary {
+      background: var(--primary-solid);
+      border-color: transparent;
+      color: #ffffff;
+    }
+    .btn:active { transform: scale(0.98); }
+  </style>
+</head>
+<body>
+  <div class="seg-tabs">
+    <button class="seg-btn active" data-mode="normal" type="button">正态 N(μ, σ²)</button>
+    <button class="seg-btn" data-mode="binomial" type="button">二项 B(n, p)</button>
+    <button class="seg-btn" data-mode="poisson" type="button">泊松 P(λ)</button>
+  </div>
+
+  <div class="canvas-card">
+    <canvas id="plot"></canvas>
+    <div class="stats-row">
+      <div class="stat-box"><div class="stat-k">期望 E[X]</div><div class="stat-v" id="st-mean">0.00</div></div>
+      <div class="stat-box"><div class="stat-k">方差 Var(X)</div><div class="stat-v" id="st-var">1.00</div></div>
+      <div class="stat-box"><div class="stat-k" id="st-p-label">f(x₀)</div><div class="stat-v" id="st-pdf">0.399</div></div>
+      <div class="stat-box"><div class="stat-k" id="st-cdf-label">P(X ≤ x₀)</div><div class="stat-v" id="st-cdf" style="color:var(--primary)">0.500</div></div>
+    </div>
+  </div>
+
+  <div class="controls-card" id="sliders-mount"></div>
+
+  <div class="action-bar">
+    <button class="btn primary" id="send-derive-btn" type="button">✦ 发送当前分布到对话推导性质</button>
+    <button class="btn" id="send-quiz-btn" type="button">📝 基于当前参数出一道概率论考研/期末题</button>
+  </div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      if (params.get('theme')) document.documentElement.setAttribute('data-theme', params.get('theme'));
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'agy_theme') {
+          document.documentElement.setAttribute('data-theme', ev.data.theme);
+          draw();
+        }
+      });
+      parent.postMessage({ type: 'agy_ping_host' }, '*');
+
+      const state = {
+        mode: 'normal',
+        mu: 0,
+        sigma: 1.0,
+        x0: 1.0,
+        n: 20,
+        p: 0.4,
+        kBin: 8,
+        lambda: 6.0,
+        kPois: 6,
+      };
+
+      const canvas = document.getElementById('plot');
+      const ctx = canvas.getContext('2d');
+
+      function erf(x) {
+        const sign = x >= 0 ? 1 : -1;
+        x = Math.abs(x);
+        const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741, a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+        const t = 1.0 / (1.0 + p * x);
+        const y = 1.0 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-x * x);
+        return sign * y;
+      }
+
+      function normalPdf(x, mu, s) {
+        const z = (x - mu) / s;
+        return Math.exp(-0.5 * z * z) / (s * Math.sqrt(2 * Math.PI));
+      }
+
+      function normalCdf(x, mu, s) {
+        return 0.5 * (1 + erf((x - mu) / (s * Math.SQRT2)));
+      }
+
+      function logGamma(n) {
+        // Exact log(k!) for integer k
+        let s = 0;
+        for (let i = 2; i <= n; i++) s += Math.log(i);
+        return s;
+      }
+
+      function binomPmf(k, n, p) {
+        if (k < 0 || k > n) return 0;
+        if (p === 0) return k === 0 ? 1 : 0;
+        if (p === 1) return k === n ? 1 : 0;
+        return Math.exp(logGamma(n) - logGamma(k) - logGamma(n - k) + k * Math.log(p) + (n - k) * Math.log(1 - p));
+      }
+
+      function poisPmf(k, lam) {
+        if (k < 0) return 0;
+        return Math.exp(k * Math.log(lam) - lam - logGamma(k));
+      }
+
+      function buildSliders() {
+        const mount = document.getElementById('sliders-mount');
+        mount.innerHTML = '';
+        let specs = [];
+        if (state.mode === 'normal') {
+          specs = [
+            { key: 'mu', label: '均值 μ (Mean)', min: -4, max: 4, step: 0.1 },
+            { key: 'sigma', label: '标准差 σ (Std Dev)', min: 0.3, max: 2.8, step: 0.1 },
+            { key: 'x0', label: '累积阈值 x₀ · 阴影面积 P(X ≤ x₀)', min: -5, max: 5, step: 0.1 },
+          ];
+        } else if (state.mode === 'binomial') {
+          if (state.kBin > state.n) state.kBin = state.n;
+          specs = [
+            { key: 'n', label: '试验次数 n (含棣莫弗-拉普拉斯正态近似绿线)', min: 2, max: 50, step: 1 },
+            { key: 'p', label: '成功概率 p', min: 0.05, max: 0.95, step: 0.01 },
+            { key: 'kBin', label: '阈值 k · 高亮累积概率 P(X ≤ k)', min: 0, max: state.n, step: 1 },
+          ];
+        } else {
+          specs = [
+            { key: 'lambda', label: '发生率参数 λ (Intensity)', min: 0.5, max: 22, step: 0.5 },
+            { key: 'kPois', label: '事件次数阈值 k · P(X ≤ k)', min: 0, max: 35, step: 1 },
+          ];
+        }
+
+        for (const sp of specs) {
+          const row = document.createElement('div');
+          row.className = 'ctrl-row';
+          const valSpan = document.createElement('span');
+          valSpan.className = 'ctrl-val';
+          valSpan.textContent = state[sp.key];
+          const head = document.createElement('div');
+          head.className = 'ctrl-head';
+          const lbl = document.createElement('span');
+          lbl.textContent = sp.label;
+          head.appendChild(lbl);
+          head.appendChild(valSpan);
+
+          const inp = document.createElement('input');
+          inp.type = 'range';
+          inp.min = sp.min;
+          inp.max = sp.max;
+          inp.step = sp.step;
+          inp.value = state[sp.key];
+          inp.oninput = (e) => {
+            state[sp.key] = Number(e.target.value);
+            valSpan.textContent = state[sp.key];
+            if (sp.key === 'n') {
+              buildSliders();
+            }
+            draw();
+          };
+          row.appendChild(head);
+          row.appendChild(inp);
+          mount.appendChild(row);
+        }
+      }
+
+      function draw() {
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        const W = Math.max(260, rect.width);
+        const H = 230;
+        if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+          canvas.width = Math.round(W * dpr);
+          canvas.height = Math.round(H * dpr);
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+
+        const styles = getComputedStyle(document.documentElement);
+        const colPrimary = styles.getPropertyValue('--primary').trim() || '#679efe';
+        const colFill = styles.getPropertyValue('--primary-bg').trim() || 'rgba(103,158,254,0.18)';
+        const colAccent2 = styles.getPropertyValue('--accent-2').trim() || '#6dd58c';
+        const colMuted = styles.getPropertyValue('--text-muted').trim() || '#858a96';
+        const colGrid = styles.getPropertyValue('--grid-line').trim() || 'rgba(255,255,255,0.06)';
+
+        const padL = 36, padR = 16, padT = 16, padB = 28;
+        const pw = W - padL - padR;
+        const ph = H - padT - padB;
+
+        // Horizontal grid lines
+        ctx.strokeStyle = colGrid;
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= 4; i++) {
+          const gy = padT + (ph * i) / 4;
+          ctx.beginPath();
+          ctx.moveTo(padL, gy);
+          ctx.lineTo(W - padR, gy);
+          ctx.stroke();
+        }
+
+        if (state.mode === 'normal') {
+          const xMin = -6, xMax = 6;
+          const yMax = Math.max(0.45, normalPdf(state.mu, state.mu, state.sigma) * 1.15);
+          const toX = (x) => padL + ((x - xMin) / (xMax - xMin)) * pw;
+          const toY = (y) => padT + ph - (y / yMax) * ph;
+
+          // Shaded CDF area (-inf to x0)
+          const clampX0 = Math.max(xMin, Math.min(xMax, state.x0));
+          ctx.beginPath();
+          ctx.moveTo(toX(xMin), toY(0));
+          const steps = 180;
+          for (let i = 0; i <= steps; i++) {
+            const xv = xMin + ((clampX0 - xMin) * i) / steps;
+            ctx.lineTo(toX(xv), toY(normalPdf(xv, state.mu, state.sigma)));
+          }
+          ctx.lineTo(toX(clampX0), toY(0));
+          ctx.closePath();
+          ctx.fillStyle = colFill;
+          ctx.fill();
+
+          // Full PDF curve
+          ctx.beginPath();
+          for (let i = 0; i <= 240; i++) {
+            const xv = xMin + ((xMax - xMin) * i) / 240;
+            const px = toX(xv), py = toY(normalPdf(xv, state.mu, state.sigma));
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.strokeStyle = colPrimary;
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+
+          // Mean dashed line
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = colAccent2;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(toX(state.mu), padT);
+          ctx.lineTo(toX(state.mu), padT + ph);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // X-axis ticks
+          ctx.fillStyle = colMuted;
+          ctx.font = '11px monospace';
+          ctx.textAlign = 'center';
+          for (let tk = -6; tk <= 6; tk += 2) {
+            ctx.fillText(String(tk), toX(tk), H - 8);
+          }
+          ctx.textAlign = 'right';
+          ctx.fillText(yMax.toFixed(2), padL - 5, padT + 9);
+          ctx.fillText('0', padL - 5, padT + ph);
+
+          document.getElementById('st-mean').textContent = state.mu.toFixed(2);
+          document.getElementById('st-var').textContent = (state.sigma * state.sigma).toFixed(2);
+          document.getElementById('st-p-label').textContent = `f(${state.x0.toFixed(1)})`;
+          document.getElementById('st-pdf').textContent = normalPdf(state.x0, state.mu, state.sigma).toFixed(3);
+          document.getElementById('st-cdf-label').textContent = `P(X ≤ ${state.x0.toFixed(1)})`;
+          document.getElementById('st-cdf').textContent = normalCdf(state.x0, state.mu, state.sigma).toFixed(4);
+        } else if (state.mode === 'binomial') {
+          const n = state.n, p = state.p, kCut = state.kBin;
+          const probs = [];
+          let maxP = 0.08, cdf = 0;
+          for (let k = 0; k <= n; k++) {
+            const pk = binomPmf(k, n, p);
+            probs.push(pk);
+            if (pk > maxP) maxP = pk;
+            if (k <= kCut) cdf += pk;
+          }
+          const yMax = maxP * 1.18;
+          const slotW = pw / (n + 1);
+          const barW = Math.max(2, Math.min(20, slotW * 0.72));
+          const toX = (k) => padL + (k + 0.5) * slotW;
+          const toY = (y) => padT + ph - (y / yMax) * ph;
+
+          for (let k = 0; k <= n; k++) {
+            const bx = toX(k) - barW / 2;
+            const by = toY(probs[k]);
+            ctx.fillStyle = k <= kCut ? colPrimary : colFill;
+            ctx.fillRect(bx, by, barW, padT + ph - by);
+          }
+
+          // Normal approximation overlay N(np, np(1-p))
+          const mu = n * p, sd = Math.sqrt(n * p * (1 - p));
+          if (sd > 0.4) {
+            ctx.beginPath();
+            for (let i = 0; i <= 180; i++) {
+              const kv = (n * i) / 180;
+              const px = toX(kv), py = toY(normalPdf(kv, mu, sd));
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.strokeStyle = colAccent2;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = colMuted;
+          ctx.font = '11px monospace';
+          ctx.textAlign = 'center';
+          const step = Math.max(1, Math.ceil(n / 8));
+          for (let k = 0; k <= n; k += step) {
+            ctx.fillText(String(k), toX(k), H - 8);
+          }
+          ctx.textAlign = 'right';
+          ctx.fillText(yMax.toFixed(2), padL - 5, padT + 9);
+
+          document.getElementById('st-mean').textContent = mu.toFixed(2);
+          document.getElementById('st-var').textContent = (n * p * (1 - p)).toFixed(2);
+          document.getElementById('st-p-label').textContent = `P(X = ${kCut})`;
+          document.getElementById('st-pdf').textContent = (probs[kCut] || 0).toFixed(4);
+          document.getElementById('st-cdf-label').textContent = `P(X ≤ ${kCut})`;
+          document.getElementById('st-cdf').textContent = Math.min(1, cdf).toFixed(4);
+        } else {
+          const lam = state.lambda, kCut = state.kPois;
+          const kMax = Math.max(16, Math.min(45, Math.ceil(lam + 4 * Math.sqrt(lam) + 3)));
+          const probs = [];
+          let maxP = 0.08, cdf = 0;
+          for (let k = 0; k <= kMax; k++) {
+            const pk = poisPmf(k, lam);
+            probs.push(pk);
+            if (pk > maxP) maxP = pk;
+            if (k <= kCut) cdf += pk;
+          }
+          // Add remaining tail if kCut > kMax
+          for (let k = kMax + 1; k <= kCut; k++) cdf += poisPmf(k, lam);
+
+          const yMax = maxP * 1.18;
+          const slotW = pw / (kMax + 1);
+          const barW = Math.max(2.5, Math.min(18, slotW * 0.68));
+          const toX = (k) => padL + (k + 0.5) * slotW;
+          const toY = (y) => padT + ph - (y / yMax) * ph;
+
+          for (let k = 0; k <= kMax; k++) {
+            const bx = toX(k) - barW / 2;
+            const by = toY(probs[k]);
+            ctx.fillStyle = k <= kCut ? colPrimary : colFill;
+            ctx.fillRect(bx, by, barW, padT + ph - by);
+          }
+
+          ctx.fillStyle = colMuted;
+          ctx.font = '11px monospace';
+          ctx.textAlign = 'center';
+          const step = Math.max(1, Math.ceil(kMax / 8));
+          for (let k = 0; k <= kMax; k += step) {
+            ctx.fillText(String(k), toX(k), H - 8);
+          }
+          ctx.textAlign = 'right';
+          ctx.fillText(yMax.toFixed(2), padL - 5, padT + 9);
+
+          document.getElementById('st-mean').textContent = lam.toFixed(2);
+          document.getElementById('st-var').textContent = lam.toFixed(2);
+          document.getElementById('st-p-label').textContent = `P(X = ${kCut})`;
+          document.getElementById('st-pdf').textContent = poisPmf(kCut, lam).toFixed(4);
+          document.getElementById('st-cdf-label').textContent = `P(X ≤ ${kCut})`;
+          document.getElementById('st-cdf').textContent = Math.min(1, cdf).toFixed(4);
+        }
+      }
+
+      document.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.onclick = () => {
+          document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          state.mode = btn.dataset.mode;
+          buildSliders();
+          draw();
+        };
+      });
+
+      function currentSummary() {
+        if (state.mode === 'normal') {
+          return `正态分布 X ~ N(μ=${state.mu}, σ²=${(state.sigma ** 2).toFixed(2)})，阈值 x₀=${state.x0}，此时 P(X ≤ ${state.x0}) ≈ ${document.getElementById('st-cdf').textContent}`;
+        }
+        if (state.mode === 'binomial') {
+          return `二项分布 X ~ B(n=${state.n}, p=${state.p})，阈值 k=${state.kBin}，此时 E[X]=${(state.n * state.p).toFixed(2)}，Var(X)=${(state.n * state.p * (1 - state.p)).toFixed(2)}，P(X ≤ ${state.kBin}) ≈ ${document.getElementById('st-cdf').textContent}`;
+        }
+        return `泊松分布 X ~ Poisson(λ=${state.lambda})，阈值 k=${state.kPois}，此时 P(X = ${state.kPois}) ≈ ${document.getElementById('st-pdf').textContent}，P(X ≤ ${state.kPois}) ≈ ${document.getElementById('st-cdf').textContent}`;
+      }
+
+      function sendPrompt(p) {
+        parent.postMessage({ type: 'agy_send_to_agent', prompt: String(p || ''), closeDrawer: true }, '*');
+      }
+      window.sendToAgent = sendPrompt;
+
+      document.getElementById('send-derive-btn').onclick = () => {
+        sendPrompt(`我在「实时函数与概率分布画板」中调出了以下分布参数：\n${currentSummary()}\n\n请帮我梳理该分布的矩母函数/特征函数、标准化推导过程（或极限近似条件）以及直观物理意义。`);
+      };
+
+      document.getElementById('send-quiz-btn').onclick = () => {
+        sendPrompt(`请基于我在画板中设定的概率分布参数（${currentSummary()}），结合大二《概率论与数理统计》重难点，给我出一道有区分度的经典应用题，并附上分步解析。`);
+      };
+
+      window.addEventListener('resize', draw);
+      buildSliders();
+      draw();
+    })();
+  </script>
+</body>
+</html>
