@@ -1,6 +1,6 @@
 # AGY Studio
 
-**Zero-build, mobile-first local WebUI & personal Agent cockpit for official `agy acp` (Google Antigravity CLI).**
+**Zero-build personal Agent cockpit template & Android real-device host log for official `agy acp` (Google Antigravity CLI).**
 
 把一台每天揣在兜里的主力手机，变成 **7×24 小时在线、零构建随口改界面、打通底层系统接口与本地浏览器登录态复用** 的本地 Personal Agent 宿主——同时支持一线映射电脑大屏，以及在机房/公用电脑上免登录零残留干完活。
 
@@ -10,6 +10,8 @@
 
 - 🎬 **[点击观看 / 下载 3 分钟完整实机演示视频（1080×1920 60fps · 含 Gemini TTS 配音与硬字幕）](https://github.com/zou-handy/agy-studio/releases/download/v0.1.0/agy_studio_demo_final.mp4)**
 - 16 宫格核心画面预览（模型与周限额面板 · 双语思维链与热更新 · 框选引用与清后台草稿保留 · ColorOS 迷你小窗）：
+
+> **视频第 1 段勘误说明**：演示视频第 1 段旁白中曾提到“DSH-Go 没覆盖 `agy`”，为录制时的过时判断。后续核查确认，DeepSeek Harness 社区已有 `dsh-antigravity-acp`、`dsh-agy-link` 等接入插件，[T3 Code](https://github.com/pingdotgg/t3code) 也已原生支持 Antigravity。具体差异与选型边界见下文「同类项目与适用边界」。
 
 <p align="center">
   <img src="docs/preview_16grid.jpg" width="68%" alt="AGY Studio 16-frame real device preview" />
@@ -21,13 +23,24 @@
 
 最近大厂都在推云端常驻 Personal Agent（例如 **Meta Muse**、**OpenAI Dots**、**Claude Duet**），但它们都跑在封闭的云端沙箱里：长期算下来成本高，**云端数据中心 IP 容易触发不少闭源产品和目标站点的风控校验**，而且云端沙箱天生碰不到你手机里的日常网络、本地传感器和已登录浏览器状态。
 
-另一方面，移动端开源社区里像 **DSH-Go** 已经做得很成熟，但它主要接的是 Claude Code 和 Codex，没有覆盖闭源的 **Google `agy`**；而固定编译的原生 App 客户端（Flutter / Compose）一旦打包签名，就没法让 AI 随口改自己的界面。
-
-这套项目从一开始折腾 Google Drive 轮询脚本监听本机，到跑通 `agy remote-control`，再到彻底迁入标准 `agy acp` 协议，就是写给**同类人**的：
+这套项目从一开始折腾 Google Drive 轮询脚本监听本机，到跑通 `agy remote-control`，再到彻底迁入标准 `agy acp` 协议，是一份**个人座舱模板与真机实践记录**，写给有相似折腾路径的人：
 
 - **喜欢并订阅了 Google AI 生态的人**：平时用 Gemini、拿 Google Drive 当第二大脑知识库、重度使用 Antigravity (`agy`) 模型池与官方插件，想把这份能力完整装进主力手机里；
 - **不想为了 7×24 Agent 另买 VPS、也不想折腾云端沙箱风控的人**：主力手机性能本就过剩，原生家宽/移动网络与真实浏览器登录态远比数据中心 IP 稳定；
 - **去机房或公用电脑上课/干活，不想留私人登录态、也不想弄脏自己电脑环境的人**：把大脑和账号全留在手机里，插一根数据线做端口映射，在电脑浏览器打开 `127.0.0.1:8765` 大屏干活，配合 [phone-agent-bridge](https://github.com/zou-handy/phone-agent-bridge) 直接在教室跑完实训测试，下课拔线零残留。
+
+---
+
+## 同类项目与适用边界
+
+在开源前和开源后我们系统调研了同赛道成熟方案，**如果你要的是开箱即用的通用成品，请优先使用下面两个项目**：
+
+- **[T3 Code](https://github.com/pingdotgg/t3code)**（MIT）：非常成熟的多 Agent 控制平面（支持 Claude Code、Codex、Antigravity、DSH ACP 等），提供桌面端、本地 Web 端、iOS/Android 客户端、Git worktree 与远程穿透。适合想要多 Agent 统一协作和成品级体验的开发者。
+- **[DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) + [dsh-Go](https://github.com/ccch1mneyyy/dsh-Go)**：基于 Cordis 微内核的“一切皆插件”生态，拥有庞大的 Web 插件与移动端客户端生态，社区也已有 `dsh-antigravity-acp`、`dsh-agy-link` 等接入 Antigravity 的插件。适合重度依赖 DSH 插件生态、需要多账号池化或自由替换工具链的用户。
+- **AGY Studio（本仓库）的边界**：它不是对标上述项目的通用产品，而是一个**面向单人单 Agent（原生 `agy acp`）的极简座舱模板**：
+  - 后端是零第三方依赖的纯 Python 标准库（常驻约 `14.5 MB`），只耦合标准 ACP 协议，不引入第二套 Agent 框架，上游更新维护负担低；
+  - 前端是零构建的纯 HTML/CSS/JS（无 Node/Vite/APK 编译打包链），可直接在手机上让 Agent 改 `static/` 代码，`<50ms` 刷新生效；
+  - 附带一套经过 16 天真机验证的国产 ROM（ColorOS 16）免 Root 低功耗保活账本，以及机房/公用电脑一线零残留协同实践。
 
 ---
 
@@ -61,7 +74,9 @@
 
 ---
 
-## 快速启动（Linux / macOS / WSL / Termux / Operit 通用）
+## 快速启动
+
+### 1. 桌面端（Linux / macOS / WSL，约 3 分钟）
 
 前置条件：已安装并登录官方 [Google Antigravity CLI (`agy`)](https://antigravity.google/)，本机有 Python 3.10+（**零第三方 pip 依赖**）。
 
@@ -71,7 +86,13 @@ cd agy-studio
 bash scripts/start.sh
 ```
 
-随后在手机或电脑浏览器打开：`http://127.0.0.1:8765/`
+随后在浏览器打开：`http://127.0.0.1:8765/`
+
+### 2. Android 主力手机当 7×24 宿主（需先完成 3 项前置配置）
+
+1. **Linux 容器与 `agy`**：先在手机上安装 Operit（或 Termux + PRoot Ubuntu 24.04），在容器内安装并登录官方 `agy`，随后按上面同样的 3 条命令启动本仓库；
+2. **国产 ROM 后台保活**：按 [docs/ANDROID_KEEPALIVE.md](./docs/ANDROID_KEEPALIVE.md) 开启「完全允许后台行为」与隐形前台保活层，防止切后台或息屏后被系统策略清理；
+3. **可选的手机外设联动**：视频中演示的迷你小窗唤醒、系统闹钟与本地浏览器登录态复用属于可选外设脚本，本仓库只包含核心 WebUI 引擎，外设桥接见姊妹仓库 [phone-agent-bridge](https://github.com/zou-handy/phone-agent-bridge)。
 
 ### 常用环境变量
 
