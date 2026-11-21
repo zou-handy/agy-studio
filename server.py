@@ -302,7 +302,7 @@ def list_mini_apps():
 
 
 def save_mini_app_to_disk(payload: dict) -> dict:
-    """Save an HTML5 Mini-App to `/root/agy_acp_pwa/static/apps/<slug>.html` and register it."""
+    """Save an HTML5 Mini-App to `static/apps/<slug>.html` and register it."""
     APPS_DIR.mkdir(parents=True, exist_ok=True)
     html_src = str(payload.get("html") or "").strip()
     if not html_src:
@@ -778,14 +778,57 @@ class ACPBridge:
         self._save_dirty = False
         self._save_worker_task = None
         self.loading_session = False
+        self._replay_suppress_until = 0.0
         self._transcript_mtimes = {}
         self.sessions_log = self._load_history()
         self.static_mtime = snapshot_static_mtime()
 
+    @staticmethod
+    def _sanitize_replay_garbage(data: dict) -> bool:
+        changed = False
+        if not isinstance(data, dict):
+            return False
+        for rec in data.values():
+            if not isinstance(rec, dict):
+                continue
+            turns = rec.get("turns")
+            if not isinstance(turns, list) or not turns:
+                continue
+            seen_ai = set()
+            cleaned = []
+            for t in turns:
+                if not isinstance(t, dict):
+                    continue
+                if t.get("role") == "assistant" and t.get("done") is not False:
+                    txt = str(t.get("text") or "").strip()
+                    if t.get("reactive") is True and len(txt) > 40000:
+                        changed = True
+                        continue
+                    if len(txt) >= 120 and txt in seen_ai:
+                        changed = True
+                        continue
+                    if len(txt) >= 120:
+                        seen_ai.add(txt)
+                cleaned.append(t)
+            if len(cleaned) != len(turns):
+                rec["turns"] = cleaned
+        return changed
+
     def _load_history(self):
         if HISTORY_FILE.exists():
             try:
-                return json.loads(HISTORY_FILE.read_text("utf-8"))
+                data = json.loads(HISTORY_FILE.read_text("utf-8"))
+                if self._sanitize_replay_garbage(data):
+                    try:
+                        bak = HISTORY_FILE.with_suffix(".pre_replay_fix.bak")
+                        if not bak.exists():
+                            bak.write_bytes(HISTORY_FILE.read_bytes())
+                        raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                        self._write_history_atomic(raw)
+                        print("[i] Auto-cleaned corrupted session/load replay turns from sessions_history.json", flush=True)
+                    except Exception as e:
+                        print(f"[warn] cleanup save failed: {e}", flush=True)
+                return data
             except Exception:
                 pass
         return {}
@@ -891,6 +934,7 @@ class ACPBridge:
                     res = await self.rpc_call("session/load", {"sessionId": last_sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
                     await asyncio.sleep(0.35)
                 finally:
+                    self._replay_suppress_until = time.monotonic() + 12.0
                     self.loading_session = False
                 self.current_session_id = last_sid
                 self._apply_session_meta(res)
@@ -968,6 +1012,7 @@ class ACPBridge:
                 res = await self.rpc_call("session/load", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
                 await asyncio.sleep(0.35)
             finally:
+                self._replay_suppress_until = time.monotonic() + 12.0
                 self.loading_session = False
             self.current_session_id = sid
             self._apply_session_meta(res)
@@ -1222,6 +1267,21 @@ class ACPBridge:
         rec = self._ensure_session_record(sid)
         rec["updatedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
+        if utype == "user_message_chunk":
+            # `user_message_chunk` is ONLY emitted during `session/load` historical replay, never during live turns!
+            if not self.prompt_in_flight:
+                self._replay_suppress_until = time.monotonic() + 12.0
+            return
+
+        in_replay_window = bool(
+            not self.prompt_in_flight
+            and (self.loading_session or time.monotonic() < self._replay_suppress_until)
+        )
+        if in_replay_window and utype in ("agent_thought_chunk", "agent_message_chunk", "tool_call", "tool_call_update"):
+            # Extend sliding quiet window while historical replay chunks are still draining
+            self._replay_suppress_until = time.monotonic() + 8.0
+            return
+
         if utype == "session_info_update":
             if upd.get("title"):
                 rec["title"] = upd["title"]
@@ -1243,7 +1303,7 @@ class ACPBridge:
                 if len(stripped) >= 60:
                     prev_ai_texts = [
                         (t.get("text") or "").strip()
-                        for t in rec["turns"][-6:]
+                        for t in (rec["turns"] if not self.prompt_in_flight else rec["turns"][-6:])
                         if t.get("role") == "assistant" and t.get("done")
                     ]
                     if any(stripped == pt or (len(pt) >= 80 and stripped in pt) for pt in prev_ai_texts):
@@ -1490,6 +1550,7 @@ class ACPBridge:
                 "title": title,
                 "updatedAt": v.get("updatedAt") or (db_info["updatedAt"] if db_info else ""),
                 "turnCount": len(v.get("turns", [])),
+                "pinned": bool(v.get("pinned")),
             })
 
         if root_rows is not None:
@@ -1505,6 +1566,7 @@ class ACPBridge:
                     "title": r["title"] or "历史对话",
                     "updatedAt": r["updatedAt"],
                     "turnCount": 0,
+                    "pinned": False,
                 })
         else:
             for s in self.acp_sessions:
@@ -1516,7 +1578,10 @@ class ACPBridge:
                         "title": s.get("title") or "历史对话",
                         "updatedAt": s.get("updatedAt", ""),
                         "turnCount": 0,
+                        "pinned": False,
                     })
+
+        merged_sessions.sort(key=lambda item: 0 if item.get("pinned") else 1)
 
         return {
             "type": "sync_state",
@@ -1709,6 +1774,16 @@ async def handle_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
                     if ren_sid and new_t:
                         rec = bridge._ensure_session_record(ren_sid, new_t)
                         rec["title"] = new_t
+                        bridge._save_history()
+                        await bridge.broadcast(bridge.get_full_state())
+                elif act == "pin_session":
+                    pin_sid = str(msg.get("sessionId") or "").strip()
+                    if pin_sid:
+                        rec = bridge._ensure_session_record(pin_sid, "历史对话")
+                        if "pinned" in msg:
+                            rec["pinned"] = bool(msg.get("pinned"))
+                        else:
+                            rec["pinned"] = not bool(rec.get("pinned"))
                         bridge._save_history()
                         await bridge.broadcast(bridge.get_full_state())
                 elif act == "cancel":

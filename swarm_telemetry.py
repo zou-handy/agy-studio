@@ -355,7 +355,12 @@ def swarm_dir_signature(sid: str):
         b_mt = bpath.stat().st_mtime if bpath.exists() else 0.0
     except OSError:
         b_mt = 0.0
-    return (sid, True, m_mt, b_mt)
+    ppath = sdir / "plan.json"
+    try:
+        p_mt = ppath.stat().st_mtime if ppath.exists() else 0.0
+    except OSError:
+        p_mt = 0.0
+    return (sid, True, m_mt, b_mt, p_mt)
 
 
 def build_swarm_telemetry(sid: str, acp_alive: bool = True, ws_clients: int = 1) -> dict:
@@ -391,6 +396,35 @@ def build_swarm_telemetry(sid: str, acp_alive: bool = True, ws_clients: int = 1)
             smeta = json.loads(spath.read_text("utf-8"))
         except Exception:
             pass
+
+    plan_data = None
+    ppath = sdir / "plan.json"
+    if ppath.is_file():
+        try:
+            raw_plan = json.loads(ppath.read_text("utf-8"))
+            if isinstance(raw_plan, dict):
+                goal = raw_plan.get("goal") if isinstance(raw_plan.get("goal"), dict) else {}
+                threads = raw_plan.get("threads") if isinstance(raw_plan.get("threads"), list) else []
+                tasks = raw_plan.get("tasks") if isinstance(raw_plan.get("tasks"), dict) else {}
+                plan_data = {
+                    "goal": {
+                        "title": str(goal.get("title") or "").strip(),
+                        "line": str(goal.get("line") or "").strip(),
+                    },
+                    "tasks": {str(k): str(v) for k, v in tasks.items()},
+                    "threads": [
+                        {
+                            "id": str(th.get("id") or ""),
+                            "title": str(th.get("title") or ""),
+                            "goal": str(th.get("goal") or ""),
+                            "tasks": [str(x) for x in (th.get("tasks") or []) if x],
+                        }
+                        for th in threads[:6]
+                        if isinstance(th, dict)
+                    ],
+                }
+        except Exception:
+            plan_data = None
 
     board_tail, head_seq, brief_by_worker = _read_board_tail_and_briefs(sdir / "board.jsonl", max_items=35)
     last_post_by_agent = {}
@@ -508,6 +542,7 @@ def build_swarm_telemetry(sid: str, acp_alive: bool = True, ws_clients: int = 1)
         "ticker": ticker,
         "coordinator": coordinator_info,
         "workers": workers,
+        "plan": plan_data,
         "board": list(reversed(board_tail)),  # Newest-first for instant inspection
     })
     return base
