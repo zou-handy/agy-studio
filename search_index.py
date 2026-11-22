@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 SQLite FTS5 (tokenize='trigram') Instant Full-Content Session Search Engine for AGY Studio.
-- Indexes `/root/agy_acp_pwa/state/sessions_history.json` + `/root/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`
+- Indexes `state/sessions_history.json` + `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`
 - Strictly read-only filter against `conversation_summaries.db` (`WHERE nesting_depth = 0 AND killed = 0`) to exclude Swarm worker sub-sessions
 - Strict 1:1 `turn_idx` alignment (`0, 1, 2...` for turns, `-1` for session title) with `server.py` (`sessions_log[sid]["turns"]` / `hydrate_turns_from_transcript`)
 - Supports `scope = all | title | chat | code`, space-separated `AND`, `-exclude`, `"exact phrase"`, `re:<regex>`, and automatic `LIKE` fallback for 1–2 character CJK/ASCII terms

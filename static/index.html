@@ -11,7 +11,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
-  <link rel="stylesheet" href="/styles.css?v=40" id="main-stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=42" id="main-stylesheet" />
   <title>AGY Studio</title>
 </head>
 <body>
@@ -178,16 +178,6 @@
 
       <!-- System Version & Server Ops Footer (v34) -->
       <div class="sidebar-footer" id="sidebar-footer">
-        <button class="dsh-hub-sidebar-btn" id="dsh-hub-btn" type="button" title="只读浏览 DSH 社区插件目录并 @ 引用到输入框">
-          <span class="dsh-hub-sidebar-left">
-            <svg class="dsh-hub-sidebar-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9"/>
-              <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
-            </svg>
-            <span class="dsh-hub-sidebar-label">DSH 社区灵感库</span>
-          </span>
-          <span class="dsh-hub-sidebar-badge">6k+ ▸</span>
-        </button>
         <div class="sys-ver-row">
           <span class="sys-ver-text" id="sys-ver-text">Studio v34 · agy …</span>
           <span class="sys-status-badge" id="sys-status-badge" style="display:none"></span>
@@ -267,70 +257,6 @@
 
         <div class="miniapps-section-hdr">共享看板动态（最新优先）</div>
         <div class="swarm-board-feed" id="swarm-board-mount"></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Zero-Backend DSH Community Inspiration Browser Drawer (#dsh-hub-drawer, v38) -->
-  <div class="miniapps-backdrop dsh-hub-backdrop" id="dsh-hub-drawer" role="dialog" aria-modal="true" aria-label="DSH 社区灵感库">
-    <div class="miniapps-modal dsh-hub-modal">
-      <div class="miniapps-topbar dsh-hub-topbar">
-        <div class="miniapps-topbar-left">
-          <span class="miniapps-title">DSH 社区灵感库</span>
-        </div>
-        <div class="miniapps-topbar-right">
-          <a
-            class="stage-nav-btn dsh-hub-ext-link"
-            id="dsh-hub-ext-link"
-            href="https://awesome-dsh-plugin.com"
-            target="_blank"
-            rel="noopener noreferrer"
-          >社区原站 ↗</a>
-          <button class="ghost-btn" id="dsh-hub-refresh-btn" type="button" aria-label="刷新插件目录" title="重新拉取插件目录">
-            <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M481.54-180q-125.62,0-212.81-87.17T181.54-479.94t87.19-212.83T481.54-780q70.15,0 132.77,31.19t104.15,88.04V-780h60v244.61H533.85v-60h158q-31.62-57.92-87.69-91.27T481.54-720q-100,0-170,70t-70,170t70,170t170,70q77,0 139-44t87-116h63.23Q743.54-302.08 663.5-241.04T481.54-180Z"/></svg>
-          </button>
-          <button class="ghost-btn" id="dsh-hub-close-btn" type="button" aria-label="关闭 DSH 社区灵感库">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="dsh-hub-intro">
-        只读浏览 MIT 社区目录，点「@ 引用」将插件思路带入输入框，交给 <code>agy</code> 改写成极简原生 Skill 或 <code>static/</code> 前端组件（不直接安装不兼容的 Cordis 包）。
-      </div>
-
-      <div class="dsh-hub-controls">
-        <div class="dsh-hub-search-wrap">
-          <svg class="dsh-hub-search-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
-          <input
-            type="search"
-            class="dsh-hub-search"
-            id="dsh-hub-search"
-            placeholder="搜索 6000+ 插件（名称 / 中文描述 / 仓库）..."
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="搜索 DSH 社区插件"
-          />
-          <button class="dsh-hub-search-clear" id="dsh-hub-search-clear" type="button" aria-label="清空搜索" title="清空搜索" style="display:none">✕</button>
-        </div>
-
-        <div class="dsh-hub-chips" id="dsh-hub-chips" role="tablist" aria-label="插件分类筛选">
-          <button class="dsh-hub-chip active" type="button" role="tab" aria-selected="true" data-dsh-cat="all">全部</button>
-          <button class="dsh-hub-chip" type="button" role="tab" aria-selected="false" data-dsh-cat="skill_mcp">Skill / MCP</button>
-          <button class="dsh-hub-chip" type="button" role="tab" aria-selected="false" data-dsh-cat="workflow">工作流</button>
-          <button class="dsh-hub-chip" type="button" role="tab" aria-selected="false" data-dsh-cat="ui_theme">界面 / 主题</button>
-          <button class="dsh-hub-chip" type="button" role="tab" aria-selected="false" data-dsh-cat="browser_tools">浏览器 / 工具</button>
-        </div>
-
-        <div class="dsh-hub-stats" id="dsh-hub-stats" aria-live="polite"></div>
-      </div>
-
-      <div class="dsh-hub-body" id="dsh-hub-body">
-        <div class="dsh-hub-state" id="dsh-hub-state" style="display:none"></div>
-        <div class="dsh-hub-cards" id="dsh-hub-list"></div>
-        <div class="dsh-hub-more-wrap" id="dsh-hub-more-wrap" style="display:none">
-          <button class="dsh-hub-more-btn" id="dsh-hub-more-btn" type="button">加载更多</button>
-        </div>
       </div>
     </div>
   </div>
@@ -476,6 +402,6 @@
 
 <script src="/vendor/katex/katex.min.js"></script>
 <script src="/vendor/hljs/highlight.min.js"></script>
-<script src="/app.js?v=40"></script>
+<script src="/app.js?v=43"></script>
 </body>
 </html>

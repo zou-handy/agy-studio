@@ -70,7 +70,7 @@
 | **手机切后台或锁屏就会杀进程 / 烧电** | 普通 180×180 动态悬浮球锁死 `120Hz` 狂烧 `83%` CPU；系统省电策略 `1s` 强杀后台 | `1×1 alpha=0.0` 隐形前台保活层（`0%` CPU、LTPO 回落 `1Hz`）+ 电池「完全允许后台行为」，实测息屏容器存活 **19,448 秒（5 小时 24 分）**，亮屏自动续跑 |
 | **跨电脑共享手机 Agent 得装 `sshd` 或轮询 ADB 导致发热** | 守护进程每秒轮询 ADB 触发每小时 `3,600` 次 WakeLock 唤醒 | 电脑端改用 Windows `NetworkProfile Event 10000` 系统事件单次触发 `adb forward tcp:8765 tcp:8765`，平时 **0 进程、0 轮询、零端口暴露** |
 
-详见完整真机保活与跨设备部署手册：[docs/ANDROID_KEEPALIVE.md](./docs/ANDROID_KEEPALIVE.md)。
+详见完整真机保活与跨设备部署手册：[docs/ANDROID_KEEPALIVE.md](./docs/ANDROID_KEEPALIVE.md) · 版本演进与防重复踩坑账本：[docs/DEV_PITFALLS.md](./docs/DEV_PITFALLS.md)。
 
 ---
 

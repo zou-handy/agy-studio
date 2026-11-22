@@ -767,21 +767,29 @@ class ACPBridge:
         self.acp_sessions = []
         self.auto_approve = True
         self.pending_permissions = {}
-        self.busy = False
-        self.prompt_in_flight = False
-        self.reactive_turn = False
-        self._reactive_idle_task = None
+        self.loaded_sids = set()
+        self.session_configs = {}
+        self.in_flight_sids = set()
+        self.reactive_sids = set()
+        self._reactive_tasks = {}
+        self._last_reactive_ts_by_sid = {}
+        self._loading_sids = set()
+        self._replay_suppress_by_sid = {}
         self._swarm_watch_task = None
         self._last_swarm_sig = None
-        self._last_reactive_ts = 0.0
         self._save_lock = asyncio.Lock()
         self._save_dirty = False
         self._save_worker_task = None
-        self.loading_session = False
-        self._replay_suppress_until = 0.0
         self._transcript_mtimes = {}
         self.sessions_log = self._load_history()
         self.static_mtime = snapshot_static_mtime()
+
+    def is_sid_busy(self, sid: str) -> bool:
+        return bool(sid and (sid in self.in_flight_sids or sid in self.reactive_sids))
+
+    @property
+    def busy(self) -> bool:
+        return self.is_sid_busy(self.current_session_id or "")
 
     @staticmethod
     def _sanitize_replay_garbage(data: dict) -> bool:
@@ -796,12 +804,16 @@ class ACPBridge:
                 continue
             seen_ai = set()
             cleaned = []
+            prev_role = ""
             for t in turns:
                 if not isinstance(t, dict):
                     continue
                 if t.get("role") == "assistant" and t.get("done") is not False:
                     txt = str(t.get("text") or "").strip()
-                    if t.get("reactive") is True and len(txt) > 40000:
+                    if t.get("reactive") is True and len(txt) > 35000:
+                        changed = True
+                        continue
+                    if prev_role == "assistant" and not t.get("reactive") and len(txt) > 8000:
                         changed = True
                         continue
                     if len(txt) >= 120 and txt in seen_ai:
@@ -810,6 +822,7 @@ class ACPBridge:
                     if len(txt) >= 120:
                         seen_ai.add(txt)
                 cleaned.append(t)
+                prev_role = str(t.get("role") or "")
             if len(cleaned) != len(turns):
                 rec["turns"] = cleaned
         return changed
@@ -894,9 +907,30 @@ class ACPBridge:
         for ws in dead:
             self.clients.discard(ws)
 
+    async def _activate_acp_session(self, sid: str):
+        """Activate a session inside the running `agy acp` process with zero historical chunk replay."""
+        if sid in self.loaded_sids:
+            if sid in self.session_configs:
+                self.config_options = self.session_configs[sid]
+            return {}
+        try:
+            res = await self.rpc_call("session/resume", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
+        except Exception:
+            self._loading_sids.add(sid)
+            try:
+                res = await self.rpc_call("session/load", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
+                await asyncio.sleep(0.35)
+            finally:
+                self._replay_suppress_by_sid[sid] = time.monotonic() + 12.0
+                self._loading_sids.discard(sid)
+        self.loaded_sids.add(sid)
+        self._apply_session_meta(res, sid=sid)
+        return res
+
     async def start(self):
         if self.proc and self.proc.returncode is None:
             return
+        self.loaded_sids.clear()
         print(f"[*] Spawning official `{AGY_BIN} acp` subprocess...", flush=True)
         self.proc = await asyncio.create_subprocess_exec(
             AGY_BIN,
@@ -929,15 +963,8 @@ class ACPBridge:
         if saved_sids:
             last_sid = saved_sids[-1]
             try:
-                self.loading_session = True
-                try:
-                    res = await self.rpc_call("session/load", {"sessionId": last_sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
-                    await asyncio.sleep(0.35)
-                finally:
-                    self._replay_suppress_until = time.monotonic() + 12.0
-                    self.loading_session = False
+                await self._activate_acp_session(last_sid)
                 self.current_session_id = last_sid
-                self._apply_session_meta(res)
                 self._reconcile_turns_with_transcript(last_sid)
                 resumed = True
                 print(f"[+] Resumed cockpit session: {last_sid}", flush=True)
@@ -947,7 +974,7 @@ class ACPBridge:
         if not resumed:
             await self.new_session()
 
-    def _apply_session_meta(self, res):
+    def _apply_session_meta(self, res, sid: str = None):
         if not isinstance(res, dict):
             return
         if "models" in res:
@@ -956,6 +983,8 @@ class ACPBridge:
             self.modes_info = res["modes"]
         if "configOptions" in res:
             self.config_options = res["configOptions"]
+            if sid:
+                self.session_configs[sid] = res["configOptions"]
 
     async def refresh_sessions(self):
         try:
@@ -993,34 +1022,56 @@ class ACPBridge:
     async def new_session(self):
         res = await self.rpc_call("session/new", {"cwd": WORKSPACE_CWD, "mcpServers": []})
         sid = res["sessionId"]
+        self.loaded_sids.add(sid)
         self.current_session_id = sid
-        self._apply_session_meta(res)
+        self._apply_session_meta(res, sid=sid)
         self._ensure_session_record(sid, "新对话")
         self._save_history()
         try:
             await self.rpc_call("session/set_mode", {"sessionId": sid, "modeId": "auto"})
         except Exception:
             pass
+        await self._ensure_neon_ultra_default(sid)
+        self.session_configs[sid] = self.config_options
         await self.refresh_sessions()
         await self.broadcast(self.get_full_state())
         return sid
 
+    async def _ensure_neon_ultra_default(self, sid: str):
+        """Default new sessions (or switches into Gemini 4 Neon) to Ultra (`xhigh`) effort when supported."""
+        if not sid:
+            return
+        try:
+            model_cfg = next((c for c in self.config_options if c.get("id") == "model"), None)
+            if model_cfg and model_cfg.get("currentValue") != "gemini-4-neon":
+                if any(o.get("value") == "gemini-4-neon" for o in (model_cfg.get("options") or [])):
+                    res = await self.rpc_call(
+                        "session/set_config_option",
+                        {"sessionId": sid, "configId": "model", "value": "gemini-4-neon"},
+                    )
+                    if isinstance(res, dict) and "configOptions" in res:
+                        self.config_options = res["configOptions"]
+            eff_cfg = next((c for c in self.config_options if c.get("id") == "thought_level"), None)
+            if eff_cfg and eff_cfg.get("currentValue") != "xhigh":
+                if any(o.get("value") == "xhigh" for o in (eff_cfg.get("options") or [])):
+                    res2 = await self.rpc_call(
+                        "session/set_config_option",
+                        {"sessionId": sid, "configId": "thought_level", "value": "xhigh"},
+                    )
+                    if isinstance(res2, dict) and "configOptions" in res2:
+                        self.config_options = res2["configOptions"]
+        except Exception:
+            pass
+
     async def switch_session(self, sid):
         try:
-            self.loading_session = True
-            try:
-                res = await self.rpc_call("session/load", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
-                await asyncio.sleep(0.35)
-            finally:
-                self._replay_suppress_until = time.monotonic() + 12.0
-                self.loading_session = False
+            await self._activate_acp_session(sid)
             self.current_session_id = sid
-            self._apply_session_meta(res)
             fallback_title = next(
                 (s.get("title") for s in self.acp_sessions if s.get("sessionId") == sid and s.get("title")),
                 "历史会话",
             )
-            rec = self._ensure_session_record(sid, fallback_title)
+            self._ensure_session_record(sid, fallback_title)
             self._reconcile_turns_with_transcript(sid, force=True)
             self._save_history()
             await self.broadcast(self.get_full_state())
@@ -1028,7 +1079,7 @@ class ACPBridge:
             await self.broadcast({"type": "error", "message": f"切换会话失败: {e}"})
 
     def _reconcile_turns_with_transcript(self, sid: str, force: bool = False):
-        if not sid or self.busy:
+        if not sid or self.is_sid_busy(sid):
             return
         tpath = BRAIN_DIR / sid / ".system_generated" / "logs" / "transcript.jsonl"
         try:
@@ -1203,27 +1254,27 @@ class ACPBridge:
         return turns[-1]
 
     async def _ensure_active_turn_for_stream(self, sid: str):
-        if not self.busy:
-            self.busy = True
-            self.reactive_turn = True
+        if not self.is_sid_busy(sid):
+            self.reactive_sids.add(sid)
             turn = self._current_assistant_turn(sid, reactive=True)
             await self.broadcast({"type": "reactive_turn_start", "sessionId": sid})
         else:
-            turn = self._current_assistant_turn(sid, reactive=self.reactive_turn)
+            turn = self._current_assistant_turn(sid, reactive=(sid in self.reactive_sids))
 
-        if self.reactive_turn and not self.prompt_in_flight:
-            self._last_reactive_ts = time.monotonic()
-            if not self._reactive_idle_task or self._reactive_idle_task.done():
-                self._reactive_idle_task = asyncio.create_task(self._reactive_idle_watchdog(sid))
+        if sid in self.reactive_sids and sid not in self.in_flight_sids:
+            self._last_reactive_ts_by_sid[sid] = time.monotonic()
+            t_old = self._reactive_tasks.get(sid)
+            if not t_old or t_old.done():
+                self._reactive_tasks[sid] = asyncio.create_task(self._reactive_idle_watchdog(sid))
         return turn
 
     async def _reactive_idle_watchdog(self, sid: str):
         try:
-            while self.reactive_turn and not self.prompt_in_flight:
+            while sid in self.reactive_sids and sid not in self.in_flight_sids:
                 await asyncio.sleep(1.2)
-                if not self.reactive_turn or self.prompt_in_flight:
+                if sid not in self.reactive_sids or sid in self.in_flight_sids:
                     return
-                quiet_for = time.monotonic() - self._last_reactive_ts
+                quiet_for = time.monotonic() - self._last_reactive_ts_by_sid.get(sid, 0.0)
                 if quiet_for < 2.4:
                     continue
                 rec = self._ensure_session_record(sid)
@@ -1242,8 +1293,7 @@ class ACPBridge:
                     if not last_turn.get("elapsedSec") and last_turn.get("startedAt"):
                         last_turn["elapsedSec"] = max(1, round(time.time() - last_turn["startedAt"]))
                     last_turn["done"] = True
-                self.busy = False
-                self.reactive_turn = False
+                self.reactive_sids.discard(sid)
                 self._save_history()
                 ui_changed = self._check_static_updated()
                 await self.broadcast({
@@ -1267,19 +1317,22 @@ class ACPBridge:
         rec = self._ensure_session_record(sid)
         rec["updatedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
+        sid_in_flight = sid in self.in_flight_sids
+        sid_loading = sid in self._loading_sids
+
         if utype == "user_message_chunk":
             # `user_message_chunk` is ONLY emitted during `session/load` historical replay, never during live turns!
-            if not self.prompt_in_flight:
-                self._replay_suppress_until = time.monotonic() + 12.0
+            if not sid_in_flight:
+                self._replay_suppress_by_sid[sid] = time.monotonic() + 12.0
             return
 
         in_replay_window = bool(
-            not self.prompt_in_flight
-            and (self.loading_session or time.monotonic() < self._replay_suppress_until)
+            not sid_in_flight
+            and (sid_loading or time.monotonic() < self._replay_suppress_by_sid.get(sid, 0.0))
         )
         if in_replay_window and utype in ("agent_thought_chunk", "agent_message_chunk", "tool_call", "tool_call_update"):
-            # Extend sliding quiet window while historical replay chunks are still draining
-            self._replay_suppress_until = time.monotonic() + 8.0
+            # Extend per-session sliding quiet window while historical replay chunks are draining
+            self._replay_suppress_by_sid[sid] = time.monotonic() + 8.0
             return
 
         if utype == "session_info_update":
@@ -1290,20 +1343,20 @@ class ACPBridge:
 
         elif utype == "agent_thought_chunk":
             chunk = (upd.get("content") or {}).get("text", "")
-            if chunk and not self.loading_session:
+            if chunk and not sid_loading:
                 turn = await self._ensure_active_turn_for_stream(sid)
                 turn["thought"] += chunk
                 await self.broadcast({"type": "thought_delta", "sessionId": sid, "delta": chunk})
 
         elif utype == "agent_message_chunk":
             chunk = (upd.get("content") or {}).get("text", "")
-            if chunk and not self.loading_session:
+            if chunk and not sid_loading:
                 # Guard against `agy acp` replaying an entire completed assistant turn chunk at turn boundary
                 stripped = chunk.strip()
                 if len(stripped) >= 60:
                     prev_ai_texts = [
                         (t.get("text") or "").strip()
-                        for t in (rec["turns"] if not self.prompt_in_flight else rec["turns"][-6:])
+                        for t in (rec["turns"] if not sid_in_flight else rec["turns"][-6:])
                         if t.get("role") == "assistant" and t.get("done")
                     ]
                     if any(stripped == pt or (len(pt) >= 80 and stripped in pt) for pt in prev_ai_texts):
@@ -1315,7 +1368,7 @@ class ACPBridge:
                 await self.broadcast({"type": "text_delta", "sessionId": sid, "delta": chunk})
 
         elif utype in ("tool_call", "tool_call_update"):
-            if not self.loading_session:
+            if not sid_loading:
                 turn = await self._ensure_active_turn_for_stream(sid)
                 tc_id = upd.get("toolCallId") or f"tc-{len(turn['tools'])}"
                 title = upd.get("title") or upd.get("kind") or "工具调用"
@@ -1340,34 +1393,37 @@ class ACPBridge:
 
         elif utype == "config_option_update":
             if "configOptions" in upd:
-                self.config_options = upd["configOptions"]
-                await self.broadcast({"type": "config_options", "configOptions": self.config_options})
+                self.session_configs[sid] = upd["configOptions"]
+                if sid == self.current_session_id:
+                    self.config_options = upd["configOptions"]
+                    await self.broadcast({"type": "config_options", "configOptions": self.config_options})
 
         elif utype == "available_commands_update":
             cmds = upd.get("availableCommands")
             self.available_commands = cmds if isinstance(cmds, list) else []
-            await self.broadcast({"type": "available_commands", "commands": self.available_commands})
+            if sid == self.current_session_id:
+                await self.broadcast({"type": "available_commands", "commands": self.available_commands})
 
     async def send_prompt(self, text, attachments=None):
         text = (text or "").strip()
         attachments = attachments if isinstance(attachments, list) else []
         if not text and not attachments:
             return
-        if self.busy and self.prompt_in_flight:
-            await self.broadcast({"type": "error", "message": "上一条还在回复中，可点「停止」打断后再发"})
-            return
-        if self.busy and self.reactive_turn and not is_cascade_running(self.current_session_id):
-            self.reactive_turn = False
-            self.busy = False
-
-        if self.busy:
-            await self.broadcast({"type": "error", "message": "后台唤醒回复正在输出中，可点「停止」或稍候再发"})
-            return
-
         if not self.current_session_id:
             await self.new_session()
 
         sid = self.current_session_id
+        await self._activate_acp_session(sid)
+
+        if sid in self.in_flight_sids:
+            await self.broadcast({"type": "error", "message": "当前会话上一条还在回复中，可点「停止」打断后再发"})
+            return
+        if sid in self.reactive_sids and not is_cascade_running(sid):
+            self.reactive_sids.discard(sid)
+        if sid in self.reactive_sids:
+            await self.broadcast({"type": "error", "message": "当前会话后台唤醒回复正在输出中，可点「停止」或稍候再发"})
+            return
+
         rec = self._ensure_session_record(sid)
         rec["draft"] = ""
 
@@ -1429,9 +1485,8 @@ class ACPBridge:
             "elapsedSec": 0,
             "ts": time.strftime("%H:%M:%S"),
         })
-        self.busy = True
-        self.prompt_in_flight = True
-        self.reactive_turn = False
+        self.in_flight_sids.add(sid)
+        self.reactive_sids.discard(sid)
 
         # Sub-millisecond RAM fast path: broadcast `turn_start` & dispatch to ACP stdin BEFORE disk I/O!
         await self.broadcast({"type": "turn_start", "sessionId": sid, "userText": display_text})
@@ -1467,8 +1522,7 @@ class ACPBridge:
                     if not aturn.get("elapsedSec") and (aturn.get("thought") or aturn.get("tools")) and aturn.get("startedAt"):
                         aturn["elapsedSec"] = max(1, round(time.time() - aturn["startedAt"]))
                     aturn["done"] = True
-                self.prompt_in_flight = False
-                self.busy = False
+                self.in_flight_sids.discard(sid)
                 self._save_history()
                 if self._check_static_updated():
                     ui_changed = True
@@ -1482,13 +1536,12 @@ class ACPBridge:
         asyncio.create_task(_run())
 
     async def cancel_prompt(self):
-        if self.current_session_id:
-            await self.rpc_notify("session/cancel", {"sessionId": self.current_session_id})
-        if self.reactive_turn and not self.prompt_in_flight:
-            self.reactive_turn = False
-            self.busy = False
-            sid = self.current_session_id
-            if sid and sid in self.sessions_log:
+        sid = self.current_session_id
+        if sid:
+            await self.rpc_notify("session/cancel", {"sessionId": sid})
+        if sid and sid in self.reactive_sids and sid not in self.in_flight_sids:
+            self.reactive_sids.discard(sid)
+            if sid in self.sessions_log:
                 turns = self.sessions_log[sid].get("turns", [])
                 if turns and turns[-1].get("role") == "assistant":
                     turns[-1]["done"] = True
@@ -1501,22 +1554,36 @@ class ACPBridge:
             })
 
     async def set_config(self, config_id, value):
-        if not self.current_session_id:
+        sid = self.current_session_id
+        if not sid:
             return
         try:
+            await self._activate_acp_session(sid)
             res = await self.rpc_call(
                 "session/set_config_option",
-                {"sessionId": self.current_session_id, "configId": config_id, "value": value},
+                {"sessionId": sid, "configId": config_id, "value": value},
             )
             if isinstance(res, dict) and "configOptions" in res:
                 self.config_options = res["configOptions"]
+                self.session_configs[sid] = res["configOptions"]
+            if config_id == "model" and value == "gemini-4-neon":
+                eff_cfg = next((c for c in self.config_options if c.get("id") == "thought_level"), None)
+                if eff_cfg and eff_cfg.get("currentValue") != "xhigh":
+                    if any(o.get("value") == "xhigh" for o in (eff_cfg.get("options") or [])):
+                        res2 = await self.rpc_call(
+                            "session/set_config_option",
+                            {"sessionId": sid, "configId": "thought_level", "value": "xhigh"},
+                        )
+                        if isinstance(res2, dict) and "configOptions" in res2:
+                            self.config_options = res2["configOptions"]
+                            self.session_configs[sid] = res2["configOptions"]
             await self.broadcast(self.get_full_state())
         except Exception as e:
             await self.broadcast({"type": "error", "message": f"设置项更新失败: {e}"})
 
     def get_full_state(self):
         sid = self.current_session_id
-        if sid and not self.busy:
+        if sid and not self.is_sid_busy(sid):
             self._reconcile_turns_with_transcript(sid)
         rec = self.sessions_log.get(sid, {"sessionId": sid, "title": "新对话", "turns": []})
 
@@ -1587,7 +1654,8 @@ class ACPBridge:
             "type": "sync_state",
             "sessionId": sid,
             "session": rec,
-            "busy": self.busy,
+            "busy": self.is_sid_busy(sid or ""),
+            "busySessionIds": list(self.in_flight_sids | self.reactive_sids),
             "autoApprove": self.auto_approve,
             "configOptions": self.config_options,
             "availableCommands": self.available_commands,

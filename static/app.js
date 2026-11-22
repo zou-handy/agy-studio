@@ -3007,7 +3007,7 @@
     if (!t || !(t instanceof Element)) return;
     if (t.closest('#composer-handle, #selection-quote-btn, #img-lightbox')) return;
     const scrollable = t.closest(
-      '#chat, #prompt-input, #composer-quotes, #composer-attachments, .slash-menu-list, .mq-body, .mq-usage-scroll, .mq-page, .file-action-sheet, .user-reply-quote-body, .thought-panel, .sidebar-sessions-wrap, .session-search-scopes, .sidebar-footer, .miniapps-grid-view, .swarm-drawer-body, .dsh-hub-body, .dsh-hub-chips, .composer-chips, .math-block, .md-table-wrap, pre'
+      '#chat, #prompt-input, #composer-quotes, #composer-attachments, .slash-menu-list, .mq-body, .mq-usage-scroll, .mq-page, .file-action-sheet, .user-reply-quote-body, .thought-panel, .sidebar-sessions-wrap, .session-search-scopes, .sidebar-footer, .miniapps-grid-view, .swarm-drawer-body, .composer-chips, .math-block, .md-table-wrap, pre'
     );
     if (!scrollable) {
       e.preventDefault();
@@ -3492,13 +3492,6 @@
       aliases: ['看板', '蜂群看板', '小蜜蜂'],
       description: '打开蜂群实时控制台',
       localAction: () => openSwarmDrawer(),
-    },
-    {
-      name: 'dsh',
-      group: '本机工具',
-      aliases: ['plugins', '灵感库', '插件', '社区'],
-      description: '打开 DSH 社区灵感库，浏览 6000+ 插件思路并 @ 引用到输入框',
-      localAction: () => openDshHubDrawer(),
     },
     // Group 3 — 已装技能 (Installed Custom & Official Skills invocable via /skill)
     {
@@ -4782,10 +4775,26 @@
     syncSendBtnState();
   }
 
+  let pendingNeonUltraBoost = false;
+
   function applyConfigOptionsUi(configOpts) {
     latestConfigOptions = Array.isArray(configOpts) ? configOpts : [];
     const modelCfg = latestConfigOptions.find((c) => c.id === 'model');
     const effortCfg = latestConfigOptions.find((c) => c.id === 'thought_level');
+    if (
+      pendingNeonUltraBoost &&
+      modelCfg &&
+      modelCfg.currentValue === 'gemini-4-neon' &&
+      effortCfg &&
+      Array.isArray(effortCfg.options) &&
+      effortCfg.options.some((o) => o.value === 'xhigh')
+    ) {
+      pendingNeonUltraBoost = false;
+      if (effortCfg.currentValue !== 'xhigh') {
+        effortCfg.currentValue = 'xhigh';
+        wsSend({ action: 'set_config', configId: 'thought_level', value: 'xhigh' });
+      }
+    }
     if (modelCfg) {
       const curOpt = (modelCfg.options || []).find((o) => o.value === modelCfg.currentValue);
       const baseLabel = curOpt ? curOpt.name.replace(/^Gemini\s+/i, '') : modelCfg.currentValue;
@@ -5911,6 +5920,8 @@
     } catch (_) {}
   }
 
+  const busySessionIdsSet = new Set();
+
   function renderSessionList() {
     const sessList = document.getElementById('session-list');
     if (!sessList) return;
@@ -5942,13 +5953,14 @@
     for (const s of sortedSessions) {
       const isCur = s.sessionId === currentSessionId;
       const isPinned = Boolean(s.pinned || localPins.has(s.sessionId));
+      const isBgBusy = busySessionIdsSet.has(s.sessionId) && !isCur;
       const btn = document.createElement('div');
       btn.role = 'button';
       btn.tabIndex = 0;
       btn.className = 'session-item' + (isCur ? ' current' : '') + (isPinned ? ' pinned' : '');
-      const metaText = s.turnCount ? `${Math.ceil(s.turnCount / 2)}轮` : s.sessionId.slice(0, 6);
+      const metaText = isBgBusy ? '运行中…' : (s.turnCount ? `${Math.ceil(s.turnCount / 2)}轮` : s.sessionId.slice(0, 6));
       btn.innerHTML =
-        `<span class="session-item-title">${isPinned ? '📌 ' : ''}${escHtml(s.title || '新对话')}</span>` +
+        `<span class="session-item-title">${isBgBusy ? '⏳ ' : ''}${isPinned ? '📌 ' : ''}${escHtml(s.title || '新对话')}</span>` +
         `<span class="session-item-right">` +
         `<span class="session-item-meta">${escHtml(metaText)}</span>` +
         `<button class="session-act-btn session-pin-btn${isPinned ? ' pinned' : ''}" type="button" title="${isPinned ? '取消置顶' : '置顶会话'}" aria-label="${isPinned ? '取消置顶' : '置顶会话'}">📌</button>` +
@@ -6042,6 +6054,14 @@
     }
 
     latestSessionsList = st.sessions || [];
+    busySessionIdsSet.clear();
+    if (Array.isArray(st.busySessionIds)) {
+      for (const bsid of st.busySessionIds) {
+        if (bsid) busySessionIdsSet.add(bsid);
+      }
+    } else if (st.busy && currentSessionId) {
+      busySessionIdsSet.add(currentSessionId);
+    }
     renderSessionList();
 
     cleanupActiveTurnTimers();
@@ -6055,16 +6075,19 @@
     const rawTurns = (st.session && st.session.turns) || [];
     const seenAssistantTexts = new Set();
     const turns = [];
+    let prevKeptRole = '';
     for (let i = 0; i < rawTurns.length; i++) {
       const t = rawTurns[i];
       if (!t) continue;
       if (t.role === 'assistant' && t.done !== false) {
         const txt = String(t.text || '').trim();
-        if (t.reactive === true && txt.length > 40000) continue;
+        if (t.reactive === true && txt.length > 35000) continue;
+        if (prevKeptRole === 'assistant' && !t.reactive && txt.length > 8000) continue;
         if (txt.length >= 120 && seenAssistantTexts.has(txt)) continue;
         if (txt.length >= 120) seenAssistantTexts.add(txt);
       }
       turns.push(t);
+      prevKeptRole = t.role || '';
     }
     allSessionTurns = turns.slice();
 
@@ -6476,6 +6499,35 @@
 
       if (msg.type === 'available_commands') {
         applyAvailableCommands(msg.commands || []);
+        return;
+      }
+
+      if (
+        msg.sessionId &&
+        currentSessionId &&
+        msg.sessionId !== currentSessionId &&
+        (msg.type === 'turn_start' ||
+          msg.type === 'reactive_turn_start' ||
+          msg.type === 'thought_delta' ||
+          msg.type === 'tool_update' ||
+          msg.type === 'text_delta' ||
+          msg.type === 'turn_done' ||
+          msg.type === 'session_title')
+      ) {
+        if (msg.type === 'turn_start' || msg.type === 'reactive_turn_start') {
+          busySessionIdsSet.add(msg.sessionId);
+          renderSessionList();
+        } else if (msg.type === 'turn_done') {
+          busySessionIdsSet.delete(msg.sessionId);
+          renderSessionList();
+          if (msg.uiChanged) notifyLiveUiUpdated(false);
+        } else if (msg.type === 'session_title' && msg.title) {
+          const hit = latestSessionsList.find((x) => x.sessionId === msg.sessionId);
+          if (hit) {
+            hit.title = msg.title;
+            renderSessionList();
+          }
+        }
         return;
       }
 
@@ -7852,7 +7904,13 @@
           `<span class="mq-model-right">${checkHtml}</span>`;
 
         row.onclick = () => {
+          const switchingToNeon = opt.value === 'gemini-4-neon' && modelCfg.currentValue !== 'gemini-4-neon';
           modelCfg.currentValue = opt.value;
+          if (switchingToNeon) {
+            pendingNeonUltraBoost = true;
+          } else {
+            pendingNeonUltraBoost = false;
+          }
           applyConfigOptionsUi(latestConfigOptions);
           wsSend({ action: 'set_config', configId: 'model', value: opt.value });
           closeModelQuotaSheet();
@@ -8358,7 +8416,6 @@
       else if (faBackdrop && faBackdrop.classList.contains('open')) closeLocalFileSheet();
       else if (mqBackdrop && mqBackdrop.classList.contains('open')) closeModelQuotaSheet();
       else if (swarmDrawerBackdrop && swarmDrawerBackdrop.classList.contains('open')) closeSwarmDrawer();
-      else if (dshHubBackdrop && dshHubBackdrop.classList.contains('open')) closeDshHubDrawer();
       else if (miniappsBackdrop && miniappsBackdrop.classList.contains('open')) closeMiniAppsDrawer();
       else if (backdrop.classList.contains('open')) closeSheet();
     }
@@ -9283,512 +9340,6 @@
   if (sysUpdateBtn) sysUpdateBtn.onclick = () => triggerAgyUpdateFlow();
   // Quiet initial status fetch after boot (no remote GitHub hit until user taps check)
   setTimeout(() => refreshSystemInfo(false), 1200);
-
-  // =========================================================
-  // v38 Zero-Backend DSH Community Inspiration Browser (#dsh-hub-drawer)
-  // =========================================================
-  const DSH_HUB_URLS = [
-    'https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json',
-    'https://awesome-dsh-plugin.com/index.json',
-  ];
-  const DSH_HUB_TIMEOUT_MS = 15000;
-  const DSH_HUB_PAGE_SIZE = 24;
-
-  const dshHubBtn = document.getElementById('dsh-hub-btn');
-  const dshHubBackdrop = document.getElementById('dsh-hub-drawer');
-  const dshHubCloseBtn = document.getElementById('dsh-hub-close-btn');
-  const dshHubRefreshBtn = document.getElementById('dsh-hub-refresh-btn');
-  const dshHubSearchEl = document.getElementById('dsh-hub-search');
-  const dshHubSearchClearBtn = document.getElementById('dsh-hub-search-clear');
-  const dshHubChipsEl = document.getElementById('dsh-hub-chips');
-  const dshHubStatsEl = document.getElementById('dsh-hub-stats');
-  const dshHubBodyEl = document.getElementById('dsh-hub-body');
-  const dshHubStateEl = document.getElementById('dsh-hub-state');
-  const dshHubListEl = document.getElementById('dsh-hub-list');
-  const dshHubMoreWrapEl = document.getElementById('dsh-hub-more-wrap');
-  const dshHubMoreBtn = document.getElementById('dsh-hub-more-btn');
-
-  let dshHubEntries = null; // In-memory normalized catalog cache
-  let dshHubFiltered = [];
-  let dshHubRenderedCount = 0;
-  let dshHubActiveCat = 'all';
-  let dshHubQuery = '';
-  let dshHubSearchTimer = 0;
-  let dshHubFetchPromise = null;
-  let dshHubSourceLabel = '';
-
-  function normalizeDshRepoUrl(raw) {
-    let url = '';
-    if (raw && typeof raw.repository === 'string') {
-      url = raw.repository.trim();
-    } else if (raw && raw.repository && typeof raw.repository.url === 'string') {
-      url = raw.repository.url.trim();
-    }
-    if (!url && raw && typeof raw.homepage === 'string') {
-      url = raw.homepage.trim();
-    }
-    url = url.replace(/^git\+/, '').replace(/\.git$/i, '');
-    if (!/^https?:\/\//i.test(url)) {
-      return 'https://awesome-dsh-plugin.com';
-    }
-    return url;
-  }
-
-  function normalizeDshCatalog(payload) {
-    const rawList = Array.isArray(payload)
-      ? payload
-      : (payload && Array.isArray(payload.plugins) ? payload.plugins : []);
-    const catMeta = (payload && payload.metadata && payload.metadata.categories) || {};
-    const out = [];
-    for (let i = 0; i < rawList.length; i++) {
-      const raw = rawList[i];
-      if (!raw || typeof raw !== 'object') continue;
-      const name = String(raw.name || raw.title || '').trim();
-      if (!name) continue;
-      const title = String(raw.title || name).trim();
-      const repoUrl = normalizeDshRepoUrl(raw);
-      const meta = (raw.metadata && typeof raw.metadata === 'object') ? raw.metadata : {};
-      const catKey = String(meta.category || raw.category || '').trim().toLowerCase();
-      const catInfo = catMeta[catKey];
-      const catLabel =
-        (catInfo && catInfo.title && (catInfo.title.zh || catInfo.title.en)) ||
-        catKey ||
-        '其他';
-
-      let descZh = '';
-      let descEn = '';
-      if (typeof raw.description === 'string') {
-        descZh = raw.description.trim();
-      } else if (raw.description && typeof raw.description === 'object') {
-        descZh = String(raw.description.zh || '').trim();
-        descEn = String(raw.description.en || '').trim();
-      }
-      const desc = descZh || descEn || '社区插件';
-      const keywords = Array.isArray(meta.keywords) ? meta.keywords.join(' ') : '';
-      const isSkillMcp =
-        catKey === 'skill' ||
-        /\b(mcp|skill|skills)\b/i.test(`${name} ${title} ${descEn} ${descZh} ${keywords}`);
-      const haystack = `${name} ${title} ${descZh} ${descEn} ${repoUrl} ${catKey} ${catLabel} ${keywords}`.toLowerCase();
-
-      out.push({
-        name,
-        title,
-        repoUrl,
-        catKey,
-        catLabel,
-        desc,
-        isSkillMcp,
-        haystack,
-      });
-    }
-    return out;
-  }
-
-  function matchesDshCategory(entry, catFilter) {
-    if (!catFilter || catFilter === 'all') return true;
-    if (catFilter === 'skill_mcp') return entry.isSkillMcp;
-    if (catFilter === 'workflow') {
-      return (
-        entry.catKey === 'workflow' ||
-        entry.catKey === 'git' ||
-        entry.catKey === 'session' ||
-        entry.catKey === 'memory' ||
-        entry.catKey === 'notify'
-      );
-    }
-    if (catFilter === 'ui_theme') {
-      return entry.catKey === 'ui' || entry.catKey === 'theme';
-    }
-    if (catFilter === 'browser_tools') {
-      return entry.catKey === 'browser' || entry.catKey === 'tools';
-    }
-    return true;
-  }
-
-  async function fetchJsonWithTimeout(url, timeoutMs) {
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : 0;
-    try {
-      const resp = await fetch(url, {
-        signal: ctrl ? ctrl.signal : undefined,
-        cache: 'default',
-      });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      return await resp.json();
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  function showDshHubState(kind, title, sub, btnLabel, onBtnClick) {
-    if (!dshHubStateEl) return;
-    if (dshHubListEl) dshHubListEl.innerHTML = '';
-    if (dshHubMoreWrapEl) dshHubMoreWrapEl.style.display = 'none';
-    dshHubStateEl.style.display = 'flex';
-    dshHubStateEl.innerHTML = '';
-    if (kind === 'loading') {
-      const sp = document.createElement('div');
-      sp.className = 'dsh-hub-spinner';
-      sp.setAttribute('aria-hidden', 'true');
-      dshHubStateEl.appendChild(sp);
-    }
-    if (title) {
-      const t = document.createElement('div');
-      t.className = 'dsh-hub-state-title';
-      t.textContent = title;
-      dshHubStateEl.appendChild(t);
-    }
-    if (sub) {
-      const s = document.createElement('div');
-      s.className = 'dsh-hub-state-sub';
-      s.textContent = sub;
-      dshHubStateEl.appendChild(s);
-    }
-    if (btnLabel && typeof onBtnClick === 'function') {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'dsh-hub-state-btn';
-      b.textContent = btnLabel;
-      b.onclick = onBtnClick;
-      dshHubStateEl.appendChild(b);
-    }
-  }
-
-  function hideDshHubState() {
-    if (dshHubStateEl) {
-      dshHubStateEl.style.display = 'none';
-      dshHubStateEl.innerHTML = '';
-    }
-  }
-
-  function quoteDshPluginToInput(entry) {
-    if (!entry || !inputEl) return;
-    const cleanDesc = String(entry.desc || '社区插件').replace(/\s+/g, ' ').trim();
-    const shortDesc = cleanDesc.length > 160 ? cleanDesc.slice(0, 159) + '…' : cleanDesc;
-    const snippet =
-      `@[DSH灵感:${entry.name}] (${entry.repoUrl})\n` +
-      `说明：${shortDesc}\n` +
-      `请先看这个 DSH 社区插件的思路，帮我设计一个适配 AGY Studio（原生 Skill 或零构建 static/ 前端）的极简方案，确认后再动手改。`;
-
-    const prev = inputEl.value || '';
-    const nextVal = prev.trim()
-      ? `${prev.replace(/\s+$/, '')}\n\n${snippet}`
-      : snippet;
-
-    inputEl.value = nextVal;
-    try {
-      const endPos = inputEl.value.length;
-      inputEl.setSelectionRange(endPos, endPos);
-    } catch (_) {}
-    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-    resizeInput();
-    saveDraftState();
-    syncSendBtnState();
-
-    closeDshHubDrawer();
-    closeSheet();
-
-    inputEl.focus();
-    try {
-      const endPos = inputEl.value.length;
-      inputEl.setSelectionRange(endPos, endPos);
-    } catch (_) {}
-    keepCaretVisible(inputEl);
-    showToast(`已引用到输入框：${entry.name}`);
-  }
-
-  function buildDshHubCard(entry) {
-    const card = document.createElement('article');
-    card.className = 'dsh-hub-card';
-
-    const top = document.createElement('div');
-    top.className = 'dsh-card-top';
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'dsh-card-title-wrap';
-
-    const nameEl = document.createElement('div');
-    nameEl.className = 'dsh-card-name';
-    nameEl.textContent = entry.name;
-    titleWrap.appendChild(nameEl);
-
-    if (entry.title && entry.title !== entry.name) {
-      const slugEl = document.createElement('div');
-      slugEl.className = 'dsh-card-slug';
-      slugEl.textContent = entry.title;
-      titleWrap.appendChild(slugEl);
-    }
-
-    const catEl = document.createElement('span');
-    catEl.className = 'dsh-card-cat';
-    catEl.textContent = entry.catLabel;
-
-    top.appendChild(titleWrap);
-    top.appendChild(catEl);
-
-    const descEl = document.createElement('p');
-    descEl.className = 'dsh-card-desc';
-    descEl.textContent = entry.desc;
-
-    const foot = document.createElement('div');
-    foot.className = 'dsh-card-foot';
-
-    const repoLink = document.createElement('a');
-    repoLink.className = 'dsh-card-repo-link';
-    repoLink.href = entry.repoUrl;
-    repoLink.target = '_blank';
-    repoLink.rel = 'noopener noreferrer';
-    repoLink.textContent = '源码 ↗';
-
-    const quoteBtn = document.createElement('button');
-    quoteBtn.type = 'button';
-    quoteBtn.className = 'dsh-card-quote-btn';
-    quoteBtn.textContent = '@ 引用';
-    quoteBtn.onclick = () => quoteDshPluginToInput(entry);
-
-    foot.appendChild(repoLink);
-    foot.appendChild(quoteBtn);
-
-    card.appendChild(top);
-    card.appendChild(descEl);
-    card.appendChild(foot);
-    return card;
-  }
-
-  function updateDshHubStatsAndMore() {
-    const total = Array.isArray(dshHubEntries) ? dshHubEntries.length : 0;
-    const matched = dshHubFiltered.length;
-    const shown = Math.min(dshHubRenderedCount, matched);
-    if (dshHubStatsEl) {
-      if (!total) {
-        dshHubStatsEl.textContent = '';
-      } else if (dshHubQuery || dshHubActiveCat !== 'all') {
-        dshHubStatsEl.textContent = `匹配 ${matched.toLocaleString()} / ${total.toLocaleString()} 个插件 · 已显示 ${shown}`;
-      } else {
-        dshHubStatsEl.textContent = `共 ${total.toLocaleString()} 个社区插件 · 已显示 ${shown}${dshHubSourceLabel ? ' · ' + dshHubSourceLabel : ''}`;
-      }
-    }
-    if (dshHubMoreWrapEl && dshHubMoreBtn) {
-      const remaining = matched - shown;
-      if (remaining > 0) {
-        dshHubMoreWrapEl.style.display = 'flex';
-        dshHubMoreBtn.textContent = `加载更多（还有 ${remaining.toLocaleString()} 个）`;
-      } else {
-        dshHubMoreWrapEl.style.display = 'none';
-      }
-    }
-  }
-
-  function appendNextDshHubPage() {
-    if (!dshHubListEl || !dshHubFiltered.length) return;
-    const start = dshHubRenderedCount;
-    const end = Math.min(start + DSH_HUB_PAGE_SIZE, dshHubFiltered.length);
-    if (start >= end) return;
-    const frag = document.createDocumentFragment();
-    for (let i = start; i < end; i++) {
-      frag.appendChild(buildDshHubCard(dshHubFiltered[i]));
-    }
-    dshHubListEl.appendChild(frag);
-    dshHubRenderedCount = end;
-    updateDshHubStatsAndMore();
-  }
-
-  function applyDshHubFilter(resetScroll = true) {
-    if (!Array.isArray(dshHubEntries)) return;
-    const tokens = dshHubQuery
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-
-    const out = [];
-    for (let i = 0; i < dshHubEntries.length; i++) {
-      const entry = dshHubEntries[i];
-      if (!matchesDshCategory(entry, dshHubActiveCat)) continue;
-      if (tokens.length) {
-        let ok = true;
-        for (let t = 0; t < tokens.length; t++) {
-          if (!entry.haystack.includes(tokens[t])) {
-            ok = false;
-            break;
-          }
-        }
-        if (!ok) continue;
-      }
-      out.push(entry);
-    }
-
-    dshHubFiltered = out;
-    dshHubRenderedCount = 0;
-    if (dshHubListEl) dshHubListEl.innerHTML = '';
-    if (resetScroll && dshHubBodyEl) dshHubBodyEl.scrollTop = 0;
-
-    if (!out.length) {
-      updateDshHubStatsAndMore();
-      showDshHubState(
-        'empty',
-        '没有找到匹配的插件',
-        '换个关键词或切换分类试试（支持插件名、中文简介与仓库名）。',
-        '清空筛选',
-        () => {
-          dshHubQuery = '';
-          dshHubActiveCat = 'all';
-          if (dshHubSearchEl) dshHubSearchEl.value = '';
-          if (dshHubSearchClearBtn) dshHubSearchClearBtn.style.display = 'none';
-          syncDshHubChipUi();
-          applyDshHubFilter(true);
-        }
-      );
-      return;
-    }
-
-    hideDshHubState();
-    appendNextDshHubPage();
-  }
-
-  function syncDshHubChipUi() {
-    if (!dshHubChipsEl) return;
-    const chips = dshHubChipsEl.querySelectorAll('.dsh-hub-chip');
-    chips.forEach((btn) => {
-      const active = (btn.getAttribute('data-dsh-cat') || 'all') === dshHubActiveCat;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', active ? 'true' : 'false');
-    });
-  }
-
-  async function loadDshHubCatalog(forceRefresh = false) {
-    if (Array.isArray(dshHubEntries) && !forceRefresh) {
-      applyDshHubFilter(false);
-      return dshHubEntries;
-    }
-    if (dshHubFetchPromise && !forceRefresh) {
-      return dshHubFetchPromise;
-    }
-
-    if (dshHubRefreshBtn) {
-      dshHubRefreshBtn.disabled = true;
-      dshHubRefreshBtn.classList.add('spinning');
-    }
-    if (!Array.isArray(dshHubEntries) || forceRefresh) {
-      if (dshHubStatsEl) dshHubStatsEl.textContent = '正在拉取社区插件目录…';
-      showDshHubState('loading', '正在加载 DSH 社区目录…', '首次拉取约 6,000+ 条索引，加载后将缓存于内存即时搜索。');
-    }
-
-    const runner = (async () => {
-      let lastErr = null;
-      for (let i = 0; i < DSH_HUB_URLS.length; i++) {
-        const url = DSH_HUB_URLS[i];
-        try {
-          const payload = await fetchJsonWithTimeout(url, DSH_HUB_TIMEOUT_MS);
-          const entries = normalizeDshCatalog(payload);
-          if (!entries.length) {
-            throw new Error('目录为空');
-          }
-          dshHubEntries = entries;
-          dshHubSourceLabel = i === 0 ? 'jsDelivr CDN' : '原站回退';
-          applyDshHubFilter(true);
-          return entries;
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-      const msg = lastErr && lastErr.name === 'AbortError'
-        ? '拉取超时（15 秒），请检查网络后重试'
-        : `加载失败：${(lastErr && lastErr.message) || '网络异常'}`;
-      if (dshHubStatsEl) dshHubStatsEl.textContent = '目录加载失败';
-      showDshHubState('error', '无法拉取 DSH 社区目录', msg, '重新加载', () => loadDshHubCatalog(true));
-      return null;
-    })();
-
-    dshHubFetchPromise = runner;
-    try {
-      return await runner;
-    } finally {
-      if (dshHubFetchPromise === runner) {
-        dshHubFetchPromise = null;
-      }
-      if (dshHubRefreshBtn) {
-        dshHubRefreshBtn.disabled = false;
-        dshHubRefreshBtn.classList.remove('spinning');
-      }
-    }
-  }
-
-  function openDshHubDrawer() {
-    if (!dshHubBackdrop) return;
-    closeSlashMenu();
-    closeSheet();
-    dshHubBackdrop.classList.add('open');
-    if (Array.isArray(dshHubEntries)) {
-      if (!dshHubRenderedCount) applyDshHubFilter(false);
-    } else {
-      loadDshHubCatalog(false);
-    }
-  }
-
-  function closeDshHubDrawer() {
-    if (!dshHubBackdrop) return;
-    dshHubBackdrop.classList.remove('open');
-  }
-
-  window.openDshHubDrawer = openDshHubDrawer;
-
-  if (dshHubBtn) {
-    dshHubBtn.onclick = () => openDshHubDrawer();
-  }
-  if (dshHubCloseBtn) {
-    dshHubCloseBtn.onclick = closeDshHubDrawer;
-  }
-  if (dshHubBackdrop) {
-    dshHubBackdrop.onclick = (e) => {
-      if (e.target === dshHubBackdrop) closeDshHubDrawer();
-    };
-  }
-  if (dshHubRefreshBtn) {
-    dshHubRefreshBtn.onclick = () => loadDshHubCatalog(true);
-  }
-  if (dshHubMoreBtn) {
-    dshHubMoreBtn.onclick = appendNextDshHubPage;
-  }
-  if (dshHubSearchEl) {
-    const onDshSearchChange = (delayMs) => {
-      dshHubQuery = dshHubSearchEl.value || '';
-      if (dshHubSearchClearBtn) {
-        dshHubSearchClearBtn.style.display = dshHubQuery ? 'inline-flex' : 'none';
-      }
-      clearTimeout(dshHubSearchTimer);
-      if (!Array.isArray(dshHubEntries)) return;
-      if (delayMs > 0) {
-        dshHubSearchTimer = setTimeout(() => applyDshHubFilter(true), delayMs);
-      } else {
-        applyDshHubFilter(true);
-      }
-    };
-    dshHubSearchEl.addEventListener('input', () => onDshSearchChange(90));
-    dshHubSearchEl.addEventListener('search', () => onDshSearchChange(0));
-  }
-  if (dshHubSearchClearBtn && dshHubSearchEl) {
-    dshHubSearchClearBtn.onclick = () => {
-      dshHubSearchEl.value = '';
-      dshHubQuery = '';
-      dshHubSearchClearBtn.style.display = 'none';
-      if (Array.isArray(dshHubEntries)) applyDshHubFilter(true);
-      dshHubSearchEl.focus();
-    };
-  }
-  if (dshHubChipsEl) {
-    dshHubChipsEl.addEventListener('click', (e) => {
-      const chip = e.target && e.target.closest ? e.target.closest('.dsh-hub-chip') : null;
-      if (!chip) return;
-      const nextCat = chip.getAttribute('data-dsh-cat') || 'all';
-      if (nextCat === dshHubActiveCat) return;
-      dshHubActiveCat = nextCat;
-      syncDshHubChipUi();
-      if (Array.isArray(dshHubEntries)) applyDshHubFilter(true);
-    });
-  }
 
   const evolveChip = document.getElementById('evolve-chip');
   if (evolveChip) {

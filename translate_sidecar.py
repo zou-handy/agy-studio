@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 AGY Studio v26 — Local CORS Chain-of-Thought Translation Sidecar (127.0.0.1:8766)
-- Zero-restart companion daemon for `/root/agy_acp_pwa/server.py` (never touches live ACP session)
-- SHA-256 persistent disk + RAM LRU cache (`/root/agy_acp_pwa/state/thought_translate_cache.json`) -> 0ms repeat hits
+- Zero-restart companion daemon for `server.py` (never touches live ACP session)
+- SHA-256 persistent disk + RAM LRU cache (`state/thought_translate_cache.json`) -> 0ms repeat hits
 - Smart CJK detector (>60% Chinese prose skipped in 0ms so mixed Chinese-English CoT stays natural)
 - Code/identifier token masker (`⟦T0⟧`) preserving `backticks`, `/paths`, URLs, and `@mentions` 100% verbatim
 - Multi-provider zero-cost chain verified on Find X9 Mainland + Clash environment:

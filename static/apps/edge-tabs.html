@@ -341,7 +341,7 @@
             <div style="font-weight:600;color:var(--text-strong);margin-bottom:6px">✦ 一键打通隔壁标签页共享内存</div>
             <div style="margin-bottom:8px">点击上方蓝色的 <strong>「⚡ 让 Agent 唤醒连接 Edge 9222 并抓取当前所有标签页」</strong>：</div>
             <ul style="margin:0;padding-left:18px;line-height:1.65">
-              <li>Agent 会自动调用 <code>/root/connect_mobile_edge.sh</code> 在右上角迷你小窗 (<code>state=2</code>) 无感挂载 Edge <code>9222</code>；</li>
+              <li>Agent 会自动调用 <code>~/connect_mobile_edge.sh</code> 在右上角迷你小窗 (<code>state=2</code>) 无感挂载 Edge <code>9222</code>；</li>
               <li>实时导出标签页列表至本面板并为你提炼重点，全程无需复制粘贴 URL 或重新登录！</li>
             </ul>
           </div>`;
@@ -352,7 +352,7 @@
 
       document.getElementById('wake-edge-btn').onclick = () => {
         dispatchToHost(
-          '请运行 `/root/connect_mobile_edge.sh` 确保本机 Microsoft Edge 挂载到 `127.0.0.1:9222`（保持右上角 `state=2` 迷你小窗不挡屏），读取 `http://127.0.0.1:9222/json/list` 当前打开的所有页面，把原始 JSON 保存到 `/root/agy_acp_pwa/static/apps/edge_tabs_snapshot.json` 供微应用展示，并用精简列表汇报我当前打开了哪些标签页。'
+          '请运行 `~/connect_mobile_edge.sh` 确保本机 Microsoft Edge 挂载到 `127.0.0.1:9222`（保持右上角 `state=2` 迷你小窗不挡屏），读取 `http://127.0.0.1:9222/json/list` 当前打开的所有页面，把原始 JSON 保存到 `static/apps/edge_tabs_snapshot.json` 供微应用展示，并用精简列表汇报我当前打开了哪些标签页。'
         );
       };
 

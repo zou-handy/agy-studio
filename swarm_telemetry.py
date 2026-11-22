@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Shared Native Swarm Telemetry Parser for Antigravity Local ACP Cockpit.
-Reads `/root/.gemini/antigravity-cli/brain/<sid>/.system_generated/swarm/`
+Reads `~/.gemini/antigravity-cli/brain/<sid>/.system_generated/swarm/`
 (`swarm.json`, `members.json`, `board.jsonl`) + each active worker's `transcript.jsonl`
 heartbeat mtime, `lastTool`, Chinese `lastToolSummary`, `dutyTitle`, and `stalledWarn` in <2ms.
 """
