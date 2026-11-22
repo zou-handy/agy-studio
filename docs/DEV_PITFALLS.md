@@ -1,11 +1,11 @@
-# AGY Studio 版本演进与防重复踩坑账本（`?v=1` → `?v=45`）
+# AGY Studio 版本演进与防重复踩坑账本（`?v=1` → `?v=48`）
 
-> **每次动手修改后端路由、ACP 会话状态机或 `static/*` 前端前，建议先通读本账本。**
-> 本文件浓缩自 `?v=1` 至 `?v=45` 真机迭代中真实翻车并已闭环修复的底层坑点，防止后续改动回退或重复踩坑。
+> **每次动手修改 `./*`（后端路由、ACP 会话状态机、`static/*` 前端）前，必须先通读本账本。**
+> 本文件浓缩自 `?v=1` 至 `?v=48` 真机迭代中真实翻车并已闭环修复的底层坑点，防止后续改动回退或重复踩坑。
 
 ---
 
-## 一、八条核心防坑准则
+## 一、九条硬核防坑铁律（必守）
 
 ### 1. 会话激活走 `session/resume` + `loaded_sids` 驻留秒切，严禁乱调 `session/load`
 - **踩坑现象与根因**：在已有长历史会话上直接调用 ACP `session/load`，会触发 `agy acp` 向 stdout 倾泻数千条 `user_message_chunk` / `agent_message_chunk` 历史重放流，不仅造成数十至上百秒卡顿，还会在末尾拼出 `40k~58k` 字的孤儿回放假气泡、吞掉真实末尾轮次。
@@ -42,8 +42,8 @@
 - **防坑铁律**：
   - 每次改 `static/styles.css` 或 `static/app.js` 后，同步递增 `static/index.html` 中的 `?v=<N>` 缓存版本号，防止手机浏览器命中旧缓存。
   - 先跑语法门禁：`python3 -m py_compile server.py` 与 `node --check static/app.js` 必须 `0` 报错。
-  - 在独立 CDP 沙箱浏览器（如 Chrome Dev `:9223`）执行 `Page.reload({ ignoreCache: true })` 真机验收：确认 `0` `console.error`、`0` `Runtime.exceptionThrown`、关键按钮 `elementFromPoint` 命中正常。
-  - 验收结束关闭沙箱进程并清理 `/data/local/tmp/chrome-command-line` 临时启动参数（保留浏览器自身登录态数据），不留浮窗或命令行提示条残留。
+  - 再用 `./scripts/connect_chrome_dev.sh "http://127.0.0.1:8765/"` 在 Chrome Dev `9223` 沙箱执行 `Page.reload({ ignoreCache: true })` 真机验收：确认 `0` `console.error`、`0` `Runtime.exceptionThrown`、关键按钮 `elementFromPoint` 命中正常。
+  - 验收结束**必须执行** `./scripts/connect_chrome_dev.sh --close`（仅停进程并删 `/data/local/tmp/chrome-command-line`，保留 Chrome Dev 内外网登录态），严禁留小窗或命令行横幅残留。
 
 ### 8. 思考/工具时序合并（`interleaved` / `split`）与蜂群抽屉新旧后端双兼容铁律
 - **踩坑现象与根因**：
@@ -53,9 +53,19 @@
   - `timeline` 工具节点仅存 `{ kind: "tool", id }` 引用（以 `turn.tools` / `toolsMap` 为唯一状态源）；跨工具开启新一轮 `thought` 时自动补齐 `\n\n` 段界，使 `.thought-seg`（无内嵌高度滚动条）与 `.thought-panel` 100% 共享 `thoughtTransMemCache` 与 `dispatchThoughtTranslationBatch`；搜索高亮与选区引用必须覆盖 `.thought-seg, .thought-interleaved`。
   - `#swarm-drawer` 前端统一兜底美化模型胶囊（如 `Gemini 4 Carbon · High` / `Gemini 4 Neon · Ultra`）、剥离 `"你是 @xxx..."` 派工前缀并优先取 `plan.tasks[name]`；按需拉取 `/api/swarm/worker` 遇旧后端 `404` 时静默记忆并优雅回退展示看板发言，确保零 `console.error` 免重启可用。
 
+### 9. 极简蜂群双语思维链看板（`#swarm-drawer`）防冲突与防闪屏三铁律
+- **踩坑现象与根因**：
+  1. `#swarm-drawer` 每 `2.5s` 轮询活跃工蜂轨迹时，若直接覆盖整卡 `innerHTML`，会导致用户正在上下滚动阅读思维链时每 `2.5s` 闪屏或跳回顶部。
+  2. 若蜂群看板与主对话 `#chat` 共用同一个翻译防抖定时器，小蜜蜂后台轮询会 `clearTimeout` 掐断主对话正在流式生成的段落翻译。
+  3. 异步请求返回前用户若切换了会话，未绑定 `reqSid` 的响应会跨会话污染当前看板 DOM。
+- **防坑铁律**：
+  - **会话隔离**：所有 `/api/swarm` 与 `/api/swarm/worker` 请求必须捕获发起时的 `reqSid = currentSessionId`，返回时若 `reqSid !== currentSessionId` 立即丢弃；跨会话切换时调用 `resetSwarmDrawerForSessionSwitch()` 清空旧卡片缓存。
+  - **独立翻译边车**：共享只读/追加型 `thoughtTransMemCache` 避免重复翻译，但 `#swarm-drawer` 必须走独立的 `swarmTransBatchTimer` 与 `swarmTransInFlight` 队列，绝不触碰主对话 `refs._transDebounceTimer`。
+  - **增量签名与局部打补丁**：每张工蜂卡缓存 `sig = ${stepCount}:${lastStepThinkingLen}:${lastToolStatuses}:${langMode}:${layoutMode}`，未变化时 `0` DOM 写入；新译文返回时通过 `[data-swarm-pending-para]` 仅局部更新对应待译节点，保留滚动位置零跳动。
+
 ---
 
-## 二、`?v=1` → `?v=45` 关键里程碑速查
+## 二、`?v=1` → `?v=46` 关键里程碑速查
 
 - **`?v=1` – `?v=14`**：零依赖 Python 标准库 `server.py` + 原生 WebSocket `/ws` 桥接 `agy acp` stdio；离线内置 KaTeX / highlight.js、长按框选引用追问（避让系统原生选词条）与 `localStorage` 草稿防清后台丢失。
 - **`?v=15` – `?v=22`**：移动端软键盘 `visualViewport` 跟随、发送键 `touchstart` `{ passive: false }` `0ms` 防吞点击、中文输入法 `isComposing` `35ms` 落词保护、发送后自动收起软键盘。
@@ -65,3 +75,4 @@
 - **`?v=43`（单进程真多会话与 Neon Ultra 默认）**：后端改用 `session/resume` + `loaded_sids` 驻留秒切，按 `sid` 彻底隔离 `in_flight_sids` / `reactive_sids` 并广播 `busySessionIds`；前端隔离非当前会话流式事件并展示后台 `⏳ 运行中…`；新建或切换 `Gemini 4 Neon` 默认自动升至 `Ultra (xhigh)`。
 - **`?v=44`（多标签页独立会话路由与流式切换零串台闭环）**：`WSConnection` 按连接隔离 `ws.session_id` 并推送轻量 `sessions_meta`，双开标签页互不踢会话；`prompt` / `cancel` / `set_config` 显式携带 `sessionId`，回复中支持一键新建并行会话；修复 `pendingOptimistic` / `queuedPromptsBySession` / `permission_request` / `swarm_state` / `error` 跨会话污染及流式切回时的 `startedAt` 计时、`turn.phase` 与 `allSessionTurns` 增量衔接。
 - **`?v=45`（官方 Antigravity 2.0 风格三栏蜂群控制台 + 思考/工具 `[时序合并 | 上下分开]` 双模式）**：`#swarm-drawer` 升级为 `[概览 Overview | 成员 Members | 看板 Board]` Underline Tabs，展示 Goal 分段进度、Coordinator 主脑栏、完整模型胶囊徽章与 `Step #N`、默认折叠历史已收队工蜂、点击工蜂手风琴展开实时 Trajectory 轨迹流（兼容未重启旧后端优雅回退）、平铺 Threads 任务说明及看板成员筛选与 `#seq` 点击跳转；思考栏新增 `[时序合并 | 上下分开]` 胶囊（默认 `interleaved`），前后端双向维护 `timeline` 并复用段落级翻译缓存。
+- **`?v=46` → `?v=48`（极简高信噪比双语思维链蜂群看板 + 实时活跃秒数）**：大刀阔斧做减法，砍掉 `#swarm-drawer` 冗余三栏标签页、Goal 圆环与 Threads 堆砌，仅聚焦用户核心需求——**小蜜蜂模型徽章 + `刚刚活跃 / N秒前活跃`（脱离 `hdrSig` 局部刷新 `.textContent` 防重绘按钮） + 默认展开的实时双语翻译思维链与工具命令流**（复用主对话同款 `[时序合并 | 上下分开]` 与 `[原文 | 双语 | 译文]` 视觉与段落缓存，历史已收队工蜂与看板原始消息收进底部安静 `<details>`），并落实 `reqSid` 会话隔离、独立 `swarmTransBatchTimer` 翻译队列及 `sig` 增量签名零闪烁更新。

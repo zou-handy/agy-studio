@@ -3405,7 +3405,7 @@
     if (!t || !(t instanceof Element)) return;
     if (t.closest('#composer-handle, #selection-quote-btn, #img-lightbox')) return;
     const scrollable = t.closest(
-      '#chat, #prompt-input, #composer-quotes, #composer-attachments, .slash-menu-list, .mq-body, .mq-usage-scroll, .mq-page, .file-action-sheet, .user-reply-quote-body, .thought-panel, .sidebar-sessions-wrap, .session-search-scopes, .sidebar-footer, .miniapps-grid-view, .swarm-drawer-body, .swarm-tabs, .swarm-board-filters, .composer-chips, .math-block, .md-table-wrap, pre'
+      '#chat, #prompt-input, #composer-quotes, #composer-attachments, .slash-menu-list, .mq-body, .mq-usage-scroll, .mq-page, .file-action-sheet, .user-reply-quote-body, .thought-panel, .sidebar-sessions-wrap, .session-search-scopes, .sidebar-footer, .miniapps-grid-view, .swarm-drawer-body, .swarm-ctrl-strip, .composer-chips, .math-block, .md-table-wrap, pre'
     );
     if (!scrollable) {
       e.preventDefault();
@@ -4453,7 +4453,10 @@
   }
 
   // =========================================================
-  // Pass 4 + v19 + v45: Official Antigravity 2.0 Style 3-Tab Swarm Console (#swarm-drawer)
+  // v46: Minimal High-SNR Live Bilingual-Thought Swarm Drawer (#swarm-drawer)
+  // - Focuses strictly on: (1) Live translated worker chain-of-thought + tools, (2) Worker model badges
+  // - Strict session isolation (`reqSid === currentSessionId`), independent `swarmTransBatchTimer`
+  //   sharing `thoughtTransMemCache`, and per-worker incremental `sig` cache (zero flicker / scroll jump)
   // =========================================================
   const swarmHudEl = document.getElementById('swarm-hud');
   const swarmHudCountsEl = document.getElementById('swarm-hud-counts');
@@ -4461,43 +4464,405 @@
   const swarmHudPctEl = document.getElementById('swarm-hud-pct');
   const swarmHudBarEl = document.getElementById('swarm-hud-bar');
   const swarmDrawerBackdrop = document.getElementById('swarm-drawer');
-  const swarmDrawerBodyEl = document.getElementById('swarm-drawer-body') || (swarmDrawerBackdrop && swarmDrawerBackdrop.querySelector('.swarm-drawer-body'));
+  const swarmDrawerBodyEl =
+    document.getElementById('swarm-drawer-body') ||
+    (swarmDrawerBackdrop && swarmDrawerBackdrop.querySelector('.swarm-drawer-body'));
   const swarmDrawerTitleEl = document.getElementById('swarm-drawer-title');
   const swarmLivePillEl = document.getElementById('swarm-live-pill');
   const swarmLiveLabelEl = document.getElementById('swarm-live-label');
-  const swarmSubmetaEl = document.getElementById('swarm-submeta');
   const swarmConnPillEl = document.getElementById('swarm-conn-pill');
   const swarmCloseBtn = document.getElementById('swarm-close-btn');
-  const swarmTabsEl = document.getElementById('swarm-tabs');
-  const swarmTabCountOverviewEl = document.getElementById('swarm-tab-count-overview');
-  const swarmTabCountMembersEl = document.getElementById('swarm-tab-count-members');
-  const swarmTabCountBoardEl = document.getElementById('swarm-tab-count-board');
-  const swarmPlanMount = document.getElementById('swarm-plan-mount');
-  const swarmCoordMount = document.getElementById('swarm-coord-mount');
+  const swarmActiveStatEl = document.getElementById('swarm-active-stat');
+  const swarmThoughtLayoutBarEl = document.getElementById('swarm-thought-layout-bar');
+  const swarmThoughtLangBarEl = document.getElementById('swarm-thought-lang-bar');
   const swarmWorkersMount = document.getElementById('swarm-workers-mount');
-  const swarmThreadsMount = document.getElementById('swarm-threads-mount');
-  const swarmMembersMount = document.getElementById('swarm-members-mount');
-  const swarmMembersSearchEl = document.getElementById('swarm-members-search');
-  const swarmBoardFiltersEl = document.getElementById('swarm-board-filters');
-  const swarmBoardMount = document.getElementById('swarm-board-mount');
+  const swarmRetiredMount = document.getElementById('swarm-retired-mount');
+  const swarmBoardFoldMount = document.getElementById('swarm-board-fold-mount');
 
-  let currentSwarmTab = 'overview'; // 'overview' | 'members' | 'board'
-  let currentBoardFilter = ''; // '' = All, or member name
-  let currentMembersQuery = '';
-  let membersRetiredOpen = false;
-  const expandedWorkerNames = new Set();
-  const workerTrajectoryCache = new Map();
+  const SWARM_LANG_STORAGE_KEY = 'agy_swarm_thought_lang_mode';
+  const SWARM_LAYOUT_STORAGE_KEY = 'agy_swarm_thought_layout_mode';
+
+  const workerTrajectoryCache = new Map(); // `${sid}::${workerName}` -> { fetchedAt, loading, fallbackOnly, data }
+  const swarmCardStates = new Map(); // `${sid}::${workerName}` -> { cardEl, hdrSig, sig, stepSegCache, timelineEl, interleavedEl, splitPanelEl, splitToolsEl, emptyEl }
+  const expandedRetiredWorkers = new Set(); // worker names expanded inside `<details>早期已收队工蜂</details>`
+  let swarmRetiredDetailsOpen = false;
+  let swarmBoardDetailsOpen = false;
+  let swarmRetiredRenderSig = '';
+  let swarmBoardRenderSig = '';
   let swarmWorkerApiState = 'unknown'; // 'unknown' | 'supported' | 'unsupported'
+  let swarmDrawerLiveTimer = 0;
+
+  // Independent translation sidecar state for `#swarm-drawer` (NEVER touches main `#chat` timers!)
+  let swarmTransBatchTimer = 0;
+  const swarmTransPendingSet = new Set();
+  const swarmTransInFlight = new Set();
+  let swarmTransHasError = false;
+
+  function isSwarmDrawerOpen() {
+    return Boolean(swarmDrawerBackdrop && swarmDrawerBackdrop.classList.contains('open'));
+  }
+
+  function getSwarmThoughtLangMode() {
+    try {
+      const sv = localStorage.getItem(SWARM_LANG_STORAGE_KEY);
+      if (sv === 'orig' || sv === 'bilingual' || sv === 'zh') return sv;
+      const mv = localStorage.getItem(THOUGHT_LANG_STORAGE_KEY);
+      if (mv === 'zh') return 'zh';
+    } catch (_) {}
+    return 'bilingual';
+  }
+
+  function setSwarmThoughtLangMode(mode) {
+    const valid = mode === 'orig' || mode === 'zh' ? mode : 'bilingual';
+    try {
+      localStorage.setItem(SWARM_LANG_STORAGE_KEY, valid);
+    } catch (_) {}
+  }
+
+  function getSwarmThoughtLayoutMode() {
+    try {
+      const sv = localStorage.getItem(SWARM_LAYOUT_STORAGE_KEY);
+      if (sv === 'split' || sv === 'interleaved') return sv;
+      const mv = localStorage.getItem(THOUGHT_LAYOUT_STORAGE_KEY);
+      if (mv === 'split' || mv === 'interleaved') return mv;
+    } catch (_) {}
+    return 'interleaved';
+  }
+
+  function setSwarmThoughtLayoutMode(mode) {
+    const valid = mode === 'split' ? 'split' : 'interleaved';
+    try {
+      localStorage.setItem(SWARM_LAYOUT_STORAGE_KEY, valid);
+    } catch (_) {}
+  }
+
+  function syncSwarmThoughtCtrlBars() {
+    const curLang = getSwarmThoughtLangMode();
+    const curLayout = getSwarmThoughtLayoutMode();
+    if (swarmThoughtLayoutBarEl) {
+      const btns = swarmThoughtLayoutBarEl.querySelectorAll('[data-swarm-layout]');
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        const act = b.getAttribute('data-swarm-layout') === curLayout;
+        b.classList.toggle('active', act);
+        b.setAttribute('aria-pressed', act ? 'true' : 'false');
+      }
+    }
+    if (swarmThoughtLangBarEl) {
+      const btns = swarmThoughtLangBarEl.querySelectorAll('[data-swarm-lang]');
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        const act = b.getAttribute('data-swarm-lang') === curLang;
+        b.classList.toggle('active', act);
+        b.setAttribute('aria-pressed', act ? 'true' : 'false');
+      }
+      swarmThoughtLangBarEl.classList.toggle(
+        'is-translating',
+        curLang !== 'orig' && (swarmTransInFlight.size > 0 || swarmTransPendingSet.size > 0)
+      );
+    }
+  }
+
+  if (swarmThoughtLayoutBarEl) {
+    swarmThoughtLayoutBarEl.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-swarm-layout]') : null;
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const nextLayout = btn.getAttribute('data-swarm-layout') || 'interleaved';
+      setSwarmThoughtLayoutMode(nextLayout);
+      syncSwarmThoughtCtrlBars();
+      swarmRetiredRenderSig = '';
+      if (latestSwarmData && isSwarmDrawerOpen()) {
+        renderSwarmDrawerContents(latestSwarmData);
+      }
+    });
+  }
+
+  if (swarmThoughtLangBarEl) {
+    swarmThoughtLangBarEl.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-swarm-lang]') : null;
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const nextLang = btn.getAttribute('data-swarm-lang') || 'bilingual';
+      swarmTransHasError = false;
+      setSwarmThoughtLangMode(nextLang);
+      syncSwarmThoughtCtrlBars();
+      swarmRetiredRenderSig = '';
+      if (latestSwarmData && isSwarmDrawerOpen()) {
+        renderSwarmDrawerContents(latestSwarmData);
+      }
+    });
+  }
+
+  // Independent translation HTTP helper for `#swarm-drawer` (writes to shared `thoughtTransMemCache` only)
+  async function postSwarmTranslateChunk(paragraphs) {
+    const endpoints = getTranslateEndpoints();
+    let lastErr = null;
+    for (let i = 0; i < endpoints.length; i++) {
+      const url = endpoints[i];
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const tid = ctrl ? setTimeout(() => ctrl.abort(), 9500) : 0;
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paragraphs, to: 'zh-CN' }),
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (tid) clearTimeout(tid);
+        if (!resp.ok) {
+          lastErr = new Error(`HTTP ${resp.status}`);
+          continue;
+        }
+        const data = await resp.json();
+        if (data && data.ok && Array.isArray(data.items)) {
+          return data.items;
+        }
+        if (data && data.ok && Array.isArray(data.paragraphs)) {
+          return data.paragraphs.map((zh, idx) => ({
+            orig: paragraphs[idx],
+            zh: String(zh || paragraphs[idx]),
+            skipped: false,
+          }));
+        }
+        lastErr = new Error((data && data.error) || 'Invalid translate response');
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('Swarm translation unavailable');
+  }
+
+  // Localized DOM patcher: updates ONLY pending `.thought-bi-pair` / `.thought-zh-para` nodes in `#swarm-drawer`
+  function patchPendingSwarmThoughtNodes(markError = false) {
+    if (!swarmDrawerBodyEl) return;
+    const pendingNodes = swarmDrawerBodyEl.querySelectorAll('[data-swarm-pending-para]');
+    for (let i = 0; i < pendingNodes.length; i++) {
+      const el = pendingNodes[i];
+      const norm = el.getAttribute('data-swarm-pending-para') || '';
+      if (!norm) {
+        el.removeAttribute('data-swarm-pending-para');
+        continue;
+      }
+      const hit = thoughtTransMemCache.get(norm);
+      if (hit) {
+        el.removeAttribute('data-swarm-pending-para');
+        if (el.classList.contains('thought-bi-pair')) {
+          if (hit.skipped) {
+            el.textContent = '';
+            const zhOnly = document.createElement('div');
+            zhOnly.className = 'thought-bi-zh is-native-zh';
+            appendThoughtFormattedText(zhOnly, hit.zh);
+            el.appendChild(zhOnly);
+          } else {
+            let zhEl = el.querySelector('.thought-bi-zh');
+            if (!zhEl) {
+              zhEl = document.createElement('div');
+              el.appendChild(zhEl);
+            }
+            zhEl.className = 'thought-bi-zh';
+            zhEl.textContent = '';
+            appendThoughtFormattedText(zhEl, hit.zh);
+          }
+        } else if (el.classList.contains('thought-zh-para')) {
+          el.className = 'thought-zh-para';
+          el.textContent = '';
+          appendThoughtFormattedText(el, hit.zh);
+        }
+      } else if (markError && !swarmTransInFlight.has(norm)) {
+        const zhEl = el.classList.contains('thought-bi-pair') ? el.querySelector('.thought-bi-zh.is-pending') : null;
+        if (zhEl) {
+          zhEl.className = 'thought-bi-zh is-error';
+          zhEl.textContent = '暂无法连接本地翻译服务，稍后自动重试';
+        }
+      }
+    }
+  }
+
+  async function flushSwarmTranslationQueue() {
+    swarmTransBatchTimer = 0;
+    if (!swarmTransPendingSet.size) {
+      syncSwarmThoughtCtrlBars();
+      return;
+    }
+    const rawDrain = Array.from(swarmTransPendingSet);
+    swarmTransPendingSet.clear();
+
+    const toTranslate = [];
+    for (let i = 0; i < rawDrain.length; i++) {
+      const p = rawDrain[i];
+      if (!p) continue;
+      if (thoughtTransMemCache.has(p)) continue;
+      if (isPredominantlyChineseJs(p)) {
+        thoughtTransMemCache.set(p, { zh: p, skipped: true });
+        continue;
+      }
+      if (swarmTransInFlight.has(p)) continue;
+      toTranslate.push(p);
+    }
+
+    // Immediately patch any items that were resolved in `thoughtTransMemCache` meanwhile
+    patchPendingSwarmThoughtNodes(false);
+
+    if (!toTranslate.length) {
+      syncSwarmThoughtCtrlBars();
+      return;
+    }
+
+    for (let i = 0; i < toTranslate.length; i++) {
+      swarmTransInFlight.add(toTranslate[i]);
+    }
+    syncSwarmThoughtCtrlBars();
+
+    const WAVE_SIZE = 10;
+    try {
+      for (let offset = 0; offset < toTranslate.length; offset += WAVE_SIZE) {
+        const wave = toTranslate.slice(offset, offset + WAVE_SIZE).filter((x) => !thoughtTransMemCache.has(x));
+        if (!wave.length) continue;
+        const items = await postSwarmTranslateChunk(wave);
+        for (let k = 0; k < wave.length; k++) {
+          const src = wave[k];
+          const it = items && items[k];
+          const zh = it && typeof it.zh === 'string' && it.zh.trim() ? it.zh.trim() : src;
+          const skipped = Boolean(it && it.skipped);
+          thoughtTransMemCache.set(src, { zh, skipped });
+          swarmTransInFlight.delete(src);
+        }
+        swarmTransHasError = false;
+        patchPendingSwarmThoughtNodes(false);
+      }
+    } catch (_) {
+      swarmTransHasError = true;
+      for (let i = 0; i < toTranslate.length; i++) {
+        swarmTransInFlight.delete(toTranslate[i]);
+      }
+      patchPendingSwarmThoughtNodes(true);
+    } finally {
+      for (let i = 0; i < toTranslate.length; i++) {
+        swarmTransInFlight.delete(toTranslate[i]);
+      }
+      syncSwarmThoughtCtrlBars();
+    }
+  }
+
+  function scheduleSwarmTranslation(paras, delayMs = 80) {
+    if (!paras || !paras.length) return;
+    if (getSwarmThoughtLangMode() === 'orig') return;
+    let added = false;
+    for (let i = 0; i < paras.length; i++) {
+      const norm = String(paras[i] || '').trim();
+      if (!norm) continue;
+      if (thoughtTransMemCache.has(norm)) continue;
+      if (isPredominantlyChineseJs(norm)) {
+        thoughtTransMemCache.set(norm, { zh: norm, skipped: true });
+        continue;
+      }
+      if (swarmTransInFlight.has(norm)) continue;
+      swarmTransPendingSet.add(norm);
+      added = true;
+    }
+    if (!added && !swarmTransPendingSet.size) {
+      syncSwarmThoughtCtrlBars();
+      return;
+    }
+    syncSwarmThoughtCtrlBars();
+    if (!swarmTransBatchTimer) {
+      swarmTransBatchTimer = setTimeout(flushSwarmTranslationQueue, delayMs);
+    }
+  }
+
+  function populateSwarmThoughtDom(targetEl, rawText, langMode, isStreamingStep) {
+    const trimmed = String(rawText || '').trim();
+    targetEl.classList.toggle('mode-bilingual', langMode === 'bilingual');
+    targetEl.classList.toggle('mode-zh', langMode === 'zh');
+
+    if (!trimmed) {
+      targetEl.textContent = '';
+      return [];
+    }
+    if (langMode === 'orig') {
+      targetEl.textContent = '';
+      appendThoughtFormattedText(targetEl, trimmed);
+      return [];
+    }
+
+    const paras = splitThoughtParagraphs(trimmed);
+    const frag = document.createDocumentFragment();
+    const uncached = [];
+
+    for (let i = 0; i < paras.length; i++) {
+      const p = paras[i];
+      const norm = p.trim();
+      if (!norm) continue;
+      let hit = thoughtTransMemCache.get(norm);
+      if (!hit && isPredominantlyChineseJs(norm)) {
+        hit = { zh: norm, skipped: true };
+        thoughtTransMemCache.set(norm, hit);
+      }
+      if (!hit) {
+        uncached.push(norm);
+      }
+
+      if (langMode === 'bilingual') {
+        const pair = document.createElement('div');
+        pair.className = 'thought-bi-pair';
+        if (!hit) {
+          pair.setAttribute('data-swarm-pending-para', norm);
+        }
+        if (hit && hit.skipped) {
+          const zhOnly = document.createElement('div');
+          zhOnly.className = 'thought-bi-zh is-native-zh';
+          appendThoughtFormattedText(zhOnly, hit.zh);
+          pair.appendChild(zhOnly);
+        } else {
+          const origEl = document.createElement('div');
+          origEl.className = 'thought-bi-orig';
+          appendThoughtFormattedText(origEl, p);
+          pair.appendChild(origEl);
+
+          const zhEl = document.createElement('div');
+          if (hit) {
+            zhEl.className = 'thought-bi-zh';
+            appendThoughtFormattedText(zhEl, hit.zh);
+          } else if (swarmTransHasError && !swarmTransInFlight.has(norm) && !isStreamingStep) {
+            zhEl.className = 'thought-bi-zh is-error';
+            zhEl.textContent = '暂无法连接本地翻译服务，稍后自动重试';
+          } else {
+            zhEl.className = 'thought-bi-zh is-pending';
+            zhEl.textContent = isStreamingStep && i === paras.length - 1 ? '思考推演中，译文同步中…' : '译文生成中…';
+          }
+          pair.appendChild(zhEl);
+        }
+        frag.appendChild(pair);
+      } else {
+        const zhPara = document.createElement('div');
+        if (hit) {
+          zhPara.className = 'thought-zh-para';
+          appendThoughtFormattedText(zhPara, hit.zh);
+        } else {
+          zhPara.className = 'thought-zh-para is-pending';
+          zhPara.setAttribute('data-swarm-pending-para', norm);
+          appendThoughtFormattedText(zhPara, p);
+        }
+        frag.appendChild(zhPara);
+      }
+    }
+
+    targetEl.replaceChildren(frag);
+    return uncached;
+  }
 
   const BEE_CODENAME_ROLE_MAP = [
     [/^(?:monitor)(?:-\d+)?$/i, '蜂群巡检盯梢员'],
     [/^(?:narrator)(?:-\d+)?$/i, '进度播报员'],
     [/^(?:[\w-]*verifier|checker|qa|audit)(?:-[\w-]+)?$/i, '独立真机验收与归档员'],
-    [/^(?:ui-craft|ui-declutter|ui|frontend|ux)(?:-[\w-]+)?$/i, '前端界面与交互精修师'],
+    [/^(?:ui-craft|ui-declutter|ui|frontend|ux|swarm-minimal-ui)(?:-[\w-]+)?$/i, '前端界面与交互精修师'],
     [/^(?:search-backend|search-arch|search|fts)(?:-[\w-]+)?$/i, '全文检索引擎工程师'],
     [/^(?:chrome-dev-xray|chrome|edge|browser|cdp|multisession)(?:-[\w-]+)?$/i, '多会话与浏览器取证专家'],
     [/^(?:keepalive-probe|quota-probe|probe|xray|forensic|scout|official)(?:-[\w-]+)?$/i, '底层架构与源码调研员'],
-    [/^(?:operit-plugin|plugin)(?:-[\w-]+)?$/i, '插件与系统桥接员'],
+    [/^(?:operit-plugin|plugin|vercel)(?:-[\w-]+)?$/i, '插件与系统桥接员'],
     [/^(?:backend|server|api|telemetry)(?:-[\w-]+)?$/i, '后端状态机与遥测工程师'],
     [/^(?:doc|archive|museum|writer)(?:-[\w-]+)?$/i, '记忆馆归档撰稿员'],
   ];
@@ -4516,13 +4881,6 @@
     manage_task: '管理后台长任务',
   };
 
-  function formatAgoShort(sec) {
-    if (sec == null) return '待唤醒';
-    if (sec < 60) return `${sec}秒前活跃`;
-    if (sec < 3600) return `${Math.floor(sec / 60)}分前活跃`;
-    return `${Math.floor(sec / 3600)}小时前活跃`;
-  }
-
   function resolveCoordinatorSessionModelFallback() {
     const modelCfg = Array.isArray(latestConfigOptions) ? latestConfigOptions.find((c) => c && c.id === 'model') : null;
     const effortCfg = Array.isArray(latestConfigOptions) ? latestConfigOptions.find((c) => c && c.id === 'thought_level') : null;
@@ -4540,7 +4898,6 @@
       return opts.isCoordinator ? 'Gemini 4 Neon · Ultra' : 'Gemini 4 Carbon';
     }
 
-    // Normalize existing `·` or parenthesized effort formats (`Gemini 4 Carbon (High)` / `Gemini 4 Neon · Xhigh`)
     let parenEffort = '';
     raw = raw.replace(/\(([^)]+)\)\s*$/, (_, inner) => {
       parenEffort = String(inner || '').trim();
@@ -4587,7 +4944,6 @@
       const capElem = hitElem.charAt(0).toUpperCase() + hitElem.slice(1).toLowerCase();
       family = `Gemini 4 ${capElem}`;
     } else if (/^claude/i.test(lowJoined)) {
-      // e.g. claude-opus-5-5 -> Claude Opus 5.5
       const rest = tokens.slice(1);
       const nums = [];
       const words = [];
@@ -4613,29 +4969,20 @@
   function stripBriefBoilerplate(rawText, beeName) {
     let s = String(rawText || '').trim();
     if (!s) return '';
-    // Check explicit bracketed duty tag first
     const bracketM = s.match(/【\s*(?:职责|任务)\s*[：:]\s*([^】\n]{2,56})】/);
     if (bracketM && bracketM[1].trim()) return bracketM[1].trim();
-
-    if (/stall\s+monitor|swarm_monitor/i.test(s)) {
-      return '蜂群防卡死巡检哨兵';
-    }
-
-    // Strip leading @mention
+    if (/stall\s+monitor|swarm_monitor/i.test(s)) return '蜂群防卡死巡检哨兵';
     s = s.replace(/^@[A-Za-z0-9_-]+\s*/, '').trim();
-    // Strip "你是 `xxx`（模型...）。" / "你是 @xxx，..." / "You are xxx."
     s = s.replace(/^你是\s*[`@']?[A-Za-z0-9_-]+[`']?\s*(?:[（(][^）)]*[）)])?\s*[。，,；;：:\s]*/i, '').trim();
-    // Also strip truncated unclosed parenthesis if backend sliced at 48 chars (`你是 xxx（模型固定...`)
-    if (/^你是\s*[`@']?[A-Za-z0-9_-]+/i.test(s)) {
-      return '';
-    }
+    if (/^你是\s*[`@']?[A-Za-z0-9_-]+/i.test(s)) return '';
     s = s.replace(/^You\s+(?:are|own)\s+[`']?[A-Za-z0-9_-]+[`']?[.,:;\s-]*/i, '').trim();
-    // Strip procedural preamble ("请先 read_board 阅读...，")
     s = s.replace(/^请先\s*`?read_board`?[^。；\n]*[。；]\s*/i, '').trim();
     s = s.replace(/^严格只负责/, '负责').replace(/^只做/, '');
 
-    // Pick first meaningful line or numbered item
-    const lines = s.split('\n').map((ln) => ln.replace(/^[\s>*#-]+|^\d+\.\s+/, '').replace(/\*\*/g, '').trim()).filter(Boolean);
+    const lines = s
+      .split('\n')
+      .map((ln) => ln.replace(/^[\s>*#-]+|^\d+\.\s+/, '').replace(/\*\*/g, '').trim())
+      .filter(Boolean);
     for (let i = 0; i < lines.length; i++) {
       const ln = lines[i];
       if (/^(?:请先|当前\s*`?[A-Za-z0-9_-]+`?\s*正在|等\s*`?[A-Za-z0-9_-]+`?\s*与)/i.test(ln) && lines.length > i + 1) {
@@ -4657,66 +5004,18 @@
     return /^(?:monitor|narrator)(?:-\d+)?$/i.test(String(name || ''));
   }
 
-  function findWorkerBriefPost(beeName, boardList) {
-    const nm = String(beeName || '').trim();
-    if (!nm || !Array.isArray(boardList) || !boardList.length) return '';
-    const basePrefix = nm.replace(/-\d+$/, '');
-    const escNm = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const escPre = basePrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const exactRe = new RegExp(`^@${escNm}(?![\\w-])([\\s\\S]*)`, 'i');
-    const anyRe = new RegExp(`@${escNm}(?![\\w-])([\\s\\S]*)`, 'i');
-    const prefixRe = basePrefix !== nm ? new RegExp(`@${escPre}(?![\\w-])([\\s\\S]*)`, 'i') : null;
-
-    for (const post of boardList) {
-      if (!post || (post.agent !== 'coordinator' && post.kind !== 'brief')) continue;
-      const txt = String(post.text || '').trim();
-      const m = txt.match(exactRe) || txt.match(anyRe) || (prefixRe ? txt.match(prefixRe) : null);
-      if (m) return txt;
-    }
-    return '';
-  }
-
-  function extractDutyFromBoard(beeName, boardList) {
-    const rawBrief = findWorkerBriefPost(beeName, boardList);
-    if (!rawBrief) return '';
-    return stripBriefBoilerplate(rawBrief, beeName);
-  }
-
-  function resolveBeeChineseRole(w, boardList, plan) {
-    if (!w) return '协同工蜂';
-    const nm = String(w.name || '').trim();
-    if (plan && plan.tasks && typeof plan.tasks === 'object') {
-      const planTask = String(plan.tasks[nm] || plan.tasks[nm.replace(/-\d+$/, '')] || '').trim();
-      if (planTask) return planTask;
-    }
-    const explicitRaw = String(w.dutyTitle || w.duty || w.roleTitle || w.briefTitle || '').trim();
-    if (explicitRaw && explicitRaw.toLowerCase() !== 'worker') {
-      const cleanedExplicit = stripBriefBoilerplate(explicitRaw, nm);
-      if (cleanedExplicit && cleanedExplicit.length >= 5 && !/[`']\s*$/.test(cleanedExplicit)) {
-        return cleanedExplicit;
-      }
-    }
-    const fromBoard = extractDutyFromBoard(nm, boardList);
-    if (fromBoard) return fromBoard;
-    for (const [re, zh] of BEE_CODENAME_ROLE_MAP) {
-      if (re.test(nm)) return zh;
-    }
-    return '专项协同工蜂';
-  }
-
   function resolveBeeActionSummary(w, boardList, plan) {
     if (!w) return '';
     let summary = String(w.lastToolSummary || w.toolSummary || w.currentAction || '').trim();
     if (summary) {
-      // Sanitize legacy `"正在处理：你是 @xxx..."` prompt-echo pollution from un-restarted server
       if (/^正在处理[：:]\s*(?:你是|You\s+are)/i.test(summary)) {
-        const cleanDuty = resolveBeeChineseRole(w, boardList, plan);
-        summary = cleanDuty ? `正在推演任务：${cleanDuty}` : '正在深度思考推演中…';
+        const taskTxt = plan && plan.tasks && plan.tasks[w.name] ? String(plan.tasks[w.name]).trim() : '';
+        summary = taskTxt ? `正在推演任务：${taskTxt}` : '正在深度思考推演中…';
       }
       return summary;
     }
     if (w.donePosted && w.state !== 'working') {
-      return w.lastPostSeq ? `已完成交卷 (#${w.lastPostSeq})` : '已向看板提交 [done] 成果汇报';
+      return w.lastPostSeq ? `已完成交卷 (#${w.lastPostSeq})` : '已完成任务汇报';
     }
     const rawTool = String(w.lastTool || '').trim();
     if (rawTool) {
@@ -4817,6 +5116,9 @@
     if (!incoming || !prev || incoming._fromPlus || !Array.isArray(incoming.workers) || !Array.isArray(prev.workers)) {
       return incoming;
     }
+    if (incoming.sessionId && prev.sessionId && incoming.sessionId !== prev.sessionId) {
+      return incoming;
+    }
     const prevByName = new Map();
     for (const pw of prev.workers) {
       if (pw && pw.name) prevByName.set(pw.name, pw);
@@ -4832,12 +5134,25 @@
         w.stalledWarn = pw.stalledWarn;
       }
       if (!w.dutyTitle && pw.dutyTitle) w.dutyTitle = pw.dutyTitle;
-      if (!w.duty && pw.duty) w.duty = pw.duty;
       if (w.stepCount === undefined && pw.stepCount !== undefined) w.stepCount = pw.stepCount;
       if (!w.latestThinking && pw.latestThinking && w.state === pw.state) w.latestThinking = pw.latestThinking;
       if (!Array.isArray(w.recentSteps) && Array.isArray(pw.recentSteps)) w.recentSteps = pw.recentSteps;
     }
     return incoming;
+  }
+
+  function resetSwarmDrawerForSessionSwitch() {
+    latestSwarmData = null;
+    swarmCardStates.clear();
+    expandedRetiredWorkers.clear();
+    swarmRetiredRenderSig = '';
+    swarmBoardRenderSig = '';
+    if (swarmWorkersMount) swarmWorkersMount.textContent = '';
+    if (swarmRetiredMount) swarmRetiredMount.textContent = '';
+    if (swarmBoardFoldMount) swarmBoardFoldMount.textContent = '';
+    if (isSwarmDrawerOpen()) {
+      renderSwarmDrawerContents(null);
+    }
   }
 
   let swarmPlusHydrateTimer = 0;
@@ -4853,10 +5168,7 @@
     const real = countRealActiveBees(data);
     const activeCount = real.working + real.waiting;
 
-    if (
-      !data._fromPlus &&
-      (real.working > 0 || (swarmDrawerBackdrop && swarmDrawerBackdrop.classList.contains('open')))
-    ) {
+    if (!data._fromPlus && (real.working > 0 || isSwarmDrawerOpen())) {
       clearTimeout(swarmPlusHydrateTimer);
       swarmPlusHydrateTimer = setTimeout(() => pollSwarmTelemetry(), 160);
     }
@@ -4869,17 +5181,20 @@
       scheduleNextSwarmPoll();
     }
 
-    if (swarmDrawerBackdrop && swarmDrawerBackdrop.classList.contains('open')) {
+    if (isSwarmDrawerOpen()) {
       renderSwarmDrawerContents(data);
-      // Refresh expanded active worker trajectories gently
       const sid = data.sessionId || currentSessionId || '';
-      expandedWorkerNames.forEach((nm) => {
-        const hitW = (data.workers || []).find((x) => x && x.name === nm);
-        if (hitW && hitW.state === 'working') {
-          fetchWorkerTrajectory(sid, nm, false);
+      const { primaryWorkers } = partitionSwarmWorkers(data);
+      for (let i = 0; i < primaryWorkers.length; i++) {
+        const w = primaryWorkers[i];
+        const cKey = `${sid}::${w.name}`;
+        const cached = workerTrajectoryCache.get(cKey);
+        if (w.state === 'working' || !cached) {
+          fetchWorkerTrajectory(sid, w.name, false);
         }
-      });
+      }
     }
+
     if (!swarmHudEl) return;
 
     const headKey = `${data.sessionId || currentSessionId}:${data.headSeq || 0}`;
@@ -4931,41 +5246,6 @@
     }
   }
 
-  function setSwarmTab(nextTab) {
-    const valid = nextTab === 'members' || nextTab === 'board' ? nextTab : 'overview';
-    currentSwarmTab = valid;
-    if (swarmTabsEl) {
-      swarmTabsEl.querySelectorAll('.swarm-tab').forEach((btn) => {
-        const isAct = btn.getAttribute('data-swarm-tab') === valid;
-        btn.classList.toggle('active', isAct);
-        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
-      });
-    }
-    if (swarmDrawerBodyEl) {
-      swarmDrawerBodyEl.querySelectorAll('.swarm-tab-panel').forEach((panel) => {
-        panel.classList.toggle('active', panel.getAttribute('data-swarm-panel') === valid);
-      });
-    }
-  }
-
-  if (swarmTabsEl) {
-    swarmTabsEl.addEventListener('click', (e) => {
-      const btn = e.target && e.target.closest ? e.target.closest('.swarm-tab[data-swarm-tab]') : null;
-      if (!btn) return;
-      e.preventDefault();
-      const targetTab = btn.getAttribute('data-swarm-tab') || 'overview';
-      setSwarmTab(targetTab);
-      if (swarmDrawerBodyEl) swarmDrawerBodyEl.scrollTop = 0;
-    });
-  }
-
-  if (swarmMembersSearchEl) {
-    swarmMembersSearchEl.addEventListener('input', () => {
-      currentMembersQuery = swarmMembersSearchEl.value.trim();
-      if (latestSwarmData) renderSwarmMembersTab(latestSwarmData);
-    });
-  }
-
   function normalizeTrajectorySteps(rawPayload, workerObj) {
     let rawList = [];
     if (rawPayload && typeof rawPayload === 'object') {
@@ -5006,456 +5286,591 @@
     return out;
   }
 
-  function renderWorkerTrajectoryHtml(w, data) {
-    if (!w) return '';
-    const sid = (data && data.sessionId) || currentSessionId || '';
+  // Merge `/api/swarm/worker` (25 steps, 2000 chars) with `/api/swarm` `recentSteps` (8 steps, 480 chars)
+  // without ever letting shorter overview snapshots truncate cached full steps!
+  function resolveMergedWorkerSteps(w, sid) {
     const cacheKey = `${sid}::${w.name}`;
     const cached = workerTrajectoryCache.get(cacheKey);
-    const steps = normalizeTrajectorySteps(cached && cached.data, w);
-    const stepTotal = (cached && cached.data && cached.data.stepCount) || w.stepCount || 0;
-    const boardList = (data && Array.isArray(data.board)) ? data.board : [];
-    const apiPosts = cached && cached.data && Array.isArray(cached.data.posts) ? cached.data.posts : [];
-    const ownPosts = (apiPosts.length ? apiPosts.filter((p) => p && p.agent === w.name) : boardList.filter((p) => p && p.agent === w.name)).slice(0, 3);
+    const fullSteps = normalizeTrajectorySteps(cached && cached.data, null);
+    const quickSteps = normalizeTrajectorySteps(null, w);
+    if (!fullSteps.length) return quickSteps;
+    if (!quickSteps.length) return fullSteps;
 
-    let bodyHtml = '';
-    if (steps.length > 0) {
-      const itemsHtml = steps
-        .slice(-12)
-        .map((st, idx) => {
-          const stepLabel = st.stepIndex != null ? `Step #${Number(st.stepIndex) + 1}` : `轨迹 ${idx + 1}`;
-          const thoughtHtml = st.thinking
-            ? `<div class="swarm-traj-thought">💭 ${escHtml(st.thinking.length > 260 ? st.thinking.slice(0, 258) + '…' : st.thinking)}</div>`
-            : '';
-          const toolsHtml = st.tools.length
-            ? `<div class="swarm-traj-tools">${st.tools
-                .map((tc) => {
-                  const isRunning = tc.status === 'running' || tc.status === 'pending' || tc.status === 'in_progress';
-                  const isErr = tc.status === 'error' || tc.status === 'failed';
-                  const icon = isRunning ? '⟳' : (isErr ? '✕' : '✓');
-                  const extraDetail = tc.detail && !(tc.summary || '').includes(tc.detail) ? ` · ${tc.detail}` : '';
-                  return `<span class="swarm-traj-tool-chip ${isRunning ? 'running' : 'done'}">${icon} ${escHtml((tc.summary || tc.name) + extraDetail)}</span>`;
-                })
-                .join('')}</div>`
-            : '';
-          const replyHtml = st.reply && !st.tools.length
-            ? `<div class="swarm-traj-post-fallback">✉️ ${escHtml(st.reply.length > 180 ? st.reply.slice(0, 178) + '…' : st.reply)}</div>`
-            : '';
-          return `
-            <div class="swarm-traj-step">
-              <div class="swarm-traj-step-meta">
-                <span>${escHtml(stepLabel)}</span>
-                ${st.shortTs ? `<span>· ${escHtml(st.shortTs)}</span>` : ''}
-              </div>
-              ${thoughtHtml}
-              ${toolsHtml}
-              ${replyHtml}
-            </div>`;
-        })
-        .join('');
-      bodyHtml = `<div class="swarm-traj-list">${itemsHtml}</div>`;
-    } else if (cached && cached.loading) {
-      bodyHtml = `<div class="swarm-traj-post-fallback">⟳ 正在拉取 @${escHtml(w.name)} 的实时执行轨迹…</div>`;
-    } else {
-      // Graceful fallback when running against un-restarted server (404) or before first step
-      const actionNow = resolveBeeActionSummary(w, boardList, data && data.plan);
-      const briefRaw = findWorkerBriefPost(w.name, boardList);
-      const briefDuty = stripBriefBoilerplate(briefRaw, w.name);
-      let fb = `<div class="swarm-traj-list">`;
-      if (w.latestThinking) {
-        fb += `<div class="swarm-traj-step"><div class="swarm-traj-thought">💭 ${escHtml(w.latestThinking)}</div></div>`;
-      }
-      if (actionNow) {
-        fb += `<div class="swarm-traj-step"><div class="swarm-traj-tools"><span class="swarm-traj-tool-chip ${w.state === 'working' ? 'running' : 'done'}">${w.state === 'working' ? '⟳' : '✓'} ${escHtml(actionNow)}</span></div></div>`;
-      }
-      if (briefDuty) {
-        fb += `<div class="swarm-traj-post-fallback"><strong>派工摘要：</strong>${escHtml(briefDuty)}</div>`;
-      }
-      if (ownPosts.length > 0) {
-        for (const p of ownPosts) {
-          const snip = String(p.text || '').replace(/\s+/g, ' ').trim().slice(0, 150);
-          fb += `<div class="swarm-traj-post-fallback"><button type="button" class="swarm-seq-pill" data-target-seq="${Number(p.seq || 0)}">#${Number(p.seq || 0)}</button> ${escHtml(snip)}${String(p.text || '').length > 150 ? '…' : ''}</div>`;
+    const merged = fullSteps.slice();
+    let maxIdx = -1;
+    for (let i = 0; i < merged.length; i++) {
+      const si = merged[i].stepIndex;
+      if (typeof si === 'number' && si > maxIdx) maxIdx = si;
+    }
+    for (let i = 0; i < quickSteps.length; i++) {
+      const qs = quickSteps[i];
+      if (typeof qs.stepIndex === 'number' && maxIdx >= 0) {
+        if (qs.stepIndex > maxIdx) {
+          merged.push(qs);
+          maxIdx = qs.stepIndex;
+        } else if (qs.stepIndex === maxIdx && merged.length > 0) {
+          const tail = merged[merged.length - 1];
+          if (tail.stepIndex === qs.stepIndex) {
+            const nextThinking = qs.thinking.length > tail.thinking.length ? qs.thinking : tail.thinking;
+            const nextTools = qs.tools.length >= tail.tools.length ? qs.tools : tail.tools;
+            merged[merged.length - 1] = { ...tail, thinking: nextThinking, tools: nextTools };
+          }
         }
-      } else if (!actionNow && !briefDuty) {
-        fb += `<div class="swarm-traj-post-fallback">暂无更多步数记录（已读至看板 #${Number(w.lastReadSeq || 0)}）。</div>`;
       }
-      fb += `</div>`;
-      bodyHtml = fb;
+    }
+    return merged;
+  }
+
+  // Partition `data.workers` into:
+  // 1) `primaryWorkers`: active working/waiting bees + current-round recently finished bees (auto-expanded!)
+  // 2) `earlyRetiredWorkers`: historical early retired bees + idle stall-monitor infra bees (tucked in bottom `<details>`)
+  function partitionSwarmWorkers(data) {
+    const workers = Array.isArray(data && data.workers) ? data.workers : [];
+    const boardList = Array.isArray(data && data.board) ? data.board : [];
+    const planTasks = data && data.plan && data.plan.tasks && typeof data.plan.tasks === 'object' ? data.plan.tasks : {};
+    const headSeq = Number((data && data.headSeq) || 0);
+
+    let lastCoordDoneSeq = 0;
+    const briefSeqByWorker = new Map();
+    for (let i = 0; i < boardList.length; i++) {
+      const p = boardList[i];
+      if (!p) continue;
+      const seq = Number(p.seq || 0);
+      const txt = String(p.text || '').trim();
+      if (p.agent === 'coordinator' && p.kind !== 'brief' && /^\s*\[done\]/i.test(txt)) {
+        if (seq > lastCoordDoneSeq) lastCoordDoneSeq = seq;
+      }
+      if (p.kind === 'brief' || (p.agent === 'coordinator' && txt.startsWith('@'))) {
+        const m = txt.match(/^@([A-Za-z0-9_-]+)/);
+        if (m && m[1]) {
+          const prevSeq = briefSeqByWorker.get(m[1]) || 0;
+          if (seq > prevSeq) briefSeqByWorker.set(m[1], seq);
+        }
+      }
     }
 
-    const countBadge = stepTotal > 0 ? ` · 共 ${stepTotal} 步` : (steps.length > 0 ? ` · 最近 ${steps.length} 步` : '');
-    const boardJumpBtn = ownPosts.length > 0
-      ? `<button type="button" class="swarm-traj-link-btn" data-open-board-who="${escHtml(w.name)}">看板发言 (${ownPosts.length}) ▸</button>`
-      : '';
+    const recentSeqOf = (w) => Math.max(Number(w.lastPostSeq || 0), Number(briefSeqByWorker.get(w.name) || 0));
 
-    return `
-      <div class="swarm-traj-panel" data-traj-for="${escHtml(w.name)}">
-        <div class="swarm-traj-hdr">
-          <span>📍 实时执行轨迹 Trajectory${escHtml(countBadge)}</span>
-          ${boardJumpBtn}
-        </div>
-        ${bodyHtml}
-      </div>`;
+    const nonInfra = workers.filter((w) => w && !isInfraBee(w.name));
+    const infra = workers.filter((w) => w && isInfraBee(w.name));
+
+    const primarySet = new Set();
+    for (let i = 0; i < nonInfra.length; i++) {
+      const w = nonInfra[i];
+      if (w.state !== 'killed') {
+        primarySet.add(w.name);
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(planTasks, w.name)) {
+        primarySet.add(w.name);
+        continue;
+      }
+      const rSeq = recentSeqOf(w);
+      if (rSeq > 0 && lastCoordDoneSeq > 0 && rSeq > lastCoordDoneSeq) {
+        primarySet.add(w.name);
+      } else if (lastCoordDoneSeq === 0 && rSeq > 0 && headSeq > 0 && headSeq - rSeq <= 15) {
+        primarySet.add(w.name);
+      }
+    }
+
+    // Fallback if all bees in a completed swarm were already killed and no `plan.tasks` existed
+    if (primarySet.size === 0 && nonInfra.length > 0) {
+      const sortedByRecency = nonInfra.slice().sort((a, b) => recentSeqOf(b) - recentSeqOf(a));
+      const topSeq = recentSeqOf(sortedByRecency[0]);
+      for (let i = 0; i < sortedByRecency.length && primarySet.size < 4; i++) {
+        const cand = sortedByRecency[i];
+        const cSeq = recentSeqOf(cand);
+        if (topSeq > 0 && topSeq - cSeq > 12 && primarySet.size > 0) break;
+        primarySet.add(cand.name);
+      }
+    }
+
+    if (primarySet.size === 0 && nonInfra.length === 0 && infra.length > 0) {
+      for (let i = 0; i < infra.length; i++) {
+        if (infra[i].state !== 'killed') primarySet.add(infra[i].name);
+      }
+    }
+
+    const stateOrder = (w) => {
+      if (w.state === 'working') return 0;
+      if (w.state === 'waiting' && !w.donePosted) return 1;
+      if (w.state === 'waiting' && w.donePosted) return 2;
+      return 3;
+    };
+
+    const primaryWorkers = workers
+      .filter((w) => w && primarySet.has(w.name))
+      .sort((a, b) => {
+        const oa = stateOrder(a);
+        const ob = stateOrder(b);
+        if (oa !== ob) return oa - ob;
+        const sa = recentSeqOf(a);
+        const sb = recentSeqOf(b);
+        if (sa !== sb) return sb - sa;
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      });
+
+    const earlyRetiredWorkers = workers
+      .filter((w) => w && !primarySet.has(w.name))
+      .sort((a, b) => {
+        const aliveA = a.state !== 'killed' ? 0 : 1;
+        const aliveB = b.state !== 'killed' ? 0 : 1;
+        if (aliveA !== aliveB) return aliveA - aliveB;
+        const sa = recentSeqOf(a);
+        const sb = recentSeqOf(b);
+        if (sa !== sb) return sb - sa;
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      });
+
+    return { primaryWorkers, earlyRetiredWorkers, nonInfra };
   }
 
-  function refreshMountedTrajectoryDom(workerName) {
-    if (!swarmDrawerBodyEl || !latestSwarmData) return;
-    const allWorkers = [
-      ...(latestSwarmData.coordinator ? [latestSwarmData.coordinator] : []),
-      ...(latestSwarmData.workers || []),
-    ];
-    const w = allWorkers.find((x) => x && x.name === workerName);
-    if (!w) return;
-    const html = renderWorkerTrajectoryHtml(w, latestSwarmData);
-    swarmDrawerBodyEl.querySelectorAll(`.swarm-bee-card[data-worker-card="${CSS.escape(workerName)}"], .swarm-coord-bar[data-worker-card="${CSS.escape(workerName)}"]`).forEach((card) => {
-      const oldPanel = card.querySelector('.swarm-traj-panel');
-      if (expandedWorkerNames.has(workerName)) {
-        card.classList.add('expanded');
-        if (oldPanel) {
-          oldPanel.outerHTML = html;
-        } else {
-          card.insertAdjacentHTML('beforeend', html);
+  function formatSwarmToolChip(tc) {
+    const isRunning = tc.status === 'running' || tc.status === 'pending' || tc.status === 'in_progress';
+    const isErr = tc.status === 'error' || tc.status === 'failed';
+    const icon = isRunning ? '⟳' : (isErr ? '✕' : '✓');
+    return {
+      isRunning,
+      text: `${icon} ${tc.summary || tc.name || '工具调用'}`,
+    };
+  }
+
+  // Render or incrementally reconcile a worker's `.thought-timeline` (`interleaved` & `split`)
+  function renderWorkerTimelineIntoDom(stateObj, w, sid, data, langMode, layoutMode) {
+    const cacheKey = `${sid}::${w.name}`;
+    const cached = workerTrajectoryCache.get(cacheKey);
+    const steps = resolveMergedWorkerSteps(w, sid);
+    const effStepCount = Math.max(
+      Number(w.stepCount || 0),
+      Number((cached && cached.data && cached.data.stepCount) || 0)
+    );
+    const lastStep = steps.length ? steps[steps.length - 1] : null;
+    const lastStepThinkingLen = lastStep && lastStep.thinking
+      ? lastStep.thinking.length
+      : String(w.latestThinking || '').length;
+    const lastToolStatuses = steps
+      .map(
+        (s) =>
+          `${s.stepIndex ?? ''}:${s.thinking ? s.thinking.length : 0}:${s.reply ? s.reply.length : 0}:${(s.tools || [])
+            .map((t) => `${t.summary}:${t.status}`)
+            .join(',')}`
+      )
+      .join('|');
+    const fallbackSummary = !steps.length ? resolveBeeActionSummary(w, data && data.board, data && data.plan) : '';
+    const sig = `${effStepCount}:${lastStepThinkingLen}:${lastToolStatuses || fallbackSummary}:${langMode}:${layoutMode}`;
+
+    stateObj.timelineEl.dataset.layout = layoutMode;
+    if (stateObj.sig === sig) {
+      return;
+    }
+    stateObj.sig = sig;
+
+    const uncachedPriority = [];
+    const uncachedOlder = [];
+    const collectUncached = (arr, isRecent) => {
+      for (let i = 0; i < arr.length; i++) {
+        const p = arr[i];
+        if (!p) continue;
+        if (isRecent) {
+          if (!uncachedPriority.includes(p)) uncachedPriority.push(p);
+        } else if (!uncachedPriority.includes(p) && !uncachedOlder.includes(p)) {
+          uncachedOlder.push(p);
         }
-      } else {
-        card.classList.remove('expanded');
-        if (oldPanel) oldPanel.remove();
       }
-      const hintEl = card.querySelector('.swarm-traj-toggle-hint');
-      if (hintEl) {
-        hintEl.textContent = expandedWorkerNames.has(workerName) ? '收起轨迹 ▴' : '展开轨迹 ▾';
+    };
+
+    // Synthesize effective steps if worker just started or running against legacy 404 backend
+    let effSteps = steps;
+    if (!effSteps.length) {
+      const fbThinking = String(w.latestThinking || '').trim();
+      const fbTools = fallbackSummary
+        ? [{ name: w.lastTool || 'status', summary: fallbackSummary, status: w.state === 'working' ? 'running' : 'completed' }]
+        : [];
+      if (fbThinking || fbTools.length) {
+        effSteps = [{ stepIndex: 0, shortTs: '', thinking: fbThinking, reply: '', tools: fbTools }];
       }
-    });
-  }
+    }
 
-  async function fetchWorkerTrajectory(sessionId, workerName, force = false) {
-    if (!workerName) return;
-    const sid = sessionId || currentSessionId || '';
-    const cacheKey = `${sid}::${workerName}`;
-    const prev = workerTrajectoryCache.get(cacheKey);
-    if (prev && prev.loading) return;
-    if (!force && prev && Date.now() - prev.fetchedAt < 3200) return;
-
-    if (swarmWorkerApiState === 'unsupported') {
-      workerTrajectoryCache.set(cacheKey, { fetchedAt: Date.now(), loading: false, fallbackOnly: true, data: null });
-      refreshMountedTrajectoryDom(workerName);
+    if (!effSteps.length) {
+      stateObj.timelineEl.style.display = 'none';
+      stateObj.emptyEl.style.display = 'block';
+      stateObj.emptyEl.textContent =
+        cached && cached.loading
+          ? `⟳ 正在拉取 @${w.name} 的实时思维链…`
+          : (w.state === 'working' ? '正在初始化工作区与读取任务…' : '暂无更多思维链记录');
       return;
     }
 
-    workerTrajectoryCache.set(cacheKey, {
-      fetchedAt: Date.now(),
-      loading: true,
-      data: prev ? prev.data : null,
-    });
-    if (!prev || !prev.data) refreshMountedTrajectoryDom(workerName);
+    stateObj.emptyEl.style.display = 'none';
+    stateObj.timelineEl.style.display = 'block';
 
-    try {
-      const qs = `${sid ? `sessionId=${encodeURIComponent(sid)}&` : ''}name=${encodeURIComponent(workerName)}&t=${Date.now()}`;
-      const resp = await fetch(`/api/swarm/worker?${qs}`, { cache: 'no-store' });
-      if (resp.status === 404) {
-        swarmWorkerApiState = 'unsupported';
-        workerTrajectoryCache.set(cacheKey, { fetchedAt: Date.now(), loading: false, fallbackOnly: true, data: null });
-        refreshMountedTrajectoryDom(workerName);
-        return;
-      }
-      if (resp.ok) {
-        const d = await resp.json();
-        if (d && d.ok !== false) {
-          swarmWorkerApiState = 'supported';
-          workerTrajectoryCache.set(cacheKey, { fetchedAt: Date.now(), loading: false, data: d });
-          refreshMountedTrajectoryDom(workerName);
-          return;
+    if (layoutMode === 'interleaved') {
+      const desiredNodes = [];
+      const activeKeys = new Set();
+
+      for (let idx = 0; idx < effSteps.length; idx++) {
+        const st = effSteps[idx];
+        const isTailActive = Boolean(w.state === 'working' && idx === effSteps.length - 1);
+        const isRecentWave = idx >= Math.max(0, effSteps.length - 4);
+        const thoughtSrc = st.thinking || (!st.tools.length && st.reply ? st.reply : '');
+
+        if (thoughtSrc) {
+          const segKey = `seg:${st.stepIndex ?? idx}`;
+          activeKeys.add(segKey);
+          let segRec = stateObj.stepSegCache.get(segKey);
+          const segContentSig = `${thoughtSrc}::${langMode}::${isTailActive ? 1 : 0}`;
+          if (!segRec) {
+            const el = document.createElement('div');
+            el.className = 'thought-seg';
+            segRec = { el, sig: '' };
+            stateObj.stepSegCache.set(segKey, segRec);
+          }
+          if (segRec.sig !== segContentSig) {
+            const missing = populateSwarmThoughtDom(segRec.el, thoughtSrc, langMode, isTailActive);
+            collectUncached(missing, isRecentWave);
+            segRec.sig = segContentSig;
+          } else if (langMode !== 'orig') {
+            // Collect any still-pending paragraphs if not yet in cache
+            const pendingEls = segRec.el.querySelectorAll('[data-swarm-pending-para]');
+            for (let pIdx = 0; pIdx < pendingEls.length; pIdx++) {
+              const pNorm = pendingEls[pIdx].getAttribute('data-swarm-pending-para') || '';
+              if (pNorm && !thoughtTransMemCache.has(pNorm)) {
+                collectUncached([pNorm], isRecentWave);
+              }
+            }
+          }
+          desiredNodes.push(segRec.el);
+        }
+
+        if (st.tools && st.tools.length > 0) {
+          const stripKey = `tools:${st.stepIndex ?? idx}`;
+          activeKeys.add(stripKey);
+          let stripRec = stateObj.stepSegCache.get(stripKey);
+          const toolsSig = st.tools.map((tc) => `${tc.summary}:${tc.status}`).join('||');
+          if (!stripRec) {
+            const el = document.createElement('div');
+            el.className = 'tool-strip interleaved-tools';
+            stripRec = { el, sig: '' };
+            stateObj.stepSegCache.set(stripKey, stripRec);
+          }
+          if (stripRec.sig !== toolsSig) {
+            const frag = document.createDocumentFragment();
+            for (let tIdx = 0; tIdx < st.tools.length; tIdx++) {
+              const formatted = formatSwarmToolChip(st.tools[tIdx]);
+              const chip = document.createElement('span');
+              chip.className = 'tool-chip ' + (formatted.isRunning ? 'running' : 'done');
+              chip.textContent = formatted.text;
+              frag.appendChild(chip);
+            }
+            stripRec.el.replaceChildren(frag);
+            stripRec.sig = toolsSig;
+          }
+          desiredNodes.push(stripRec.el);
         }
       }
-      workerTrajectoryCache.set(cacheKey, { fetchedAt: Date.now(), loading: false, fallbackOnly: true, data: null });
-      refreshMountedTrajectoryDom(workerName);
-    } catch (_) {
-      workerTrajectoryCache.set(cacheKey, { fetchedAt: Date.now(), loading: false, fallbackOnly: true, data: null });
-      refreshMountedTrajectoryDom(workerName);
+
+      stateObj.stepSegCache.forEach((_, key) => {
+        if (!activeKeys.has(key)) stateObj.stepSegCache.delete(key);
+      });
+      syncContainerChildren(stateObj.interleavedEl, desiredNodes);
+    } else {
+      // `split` mode: all thoughts merged on top, all tools below
+      const allThoughtParts = [];
+      const allTools = [];
+      for (let idx = 0; idx < effSteps.length; idx++) {
+        const st = effSteps[idx];
+        const thoughtSrc = st.thinking || (!st.tools.length && st.reply ? st.reply : '');
+        if (thoughtSrc) allThoughtParts.push(thoughtSrc.trim());
+        if (st.tools && st.tools.length) {
+          for (let k = 0; k < st.tools.length; k++) allTools.push(st.tools[k]);
+        }
+      }
+      const joinedThought = allThoughtParts.join('\n\n');
+      const missing = populateSwarmThoughtDom(
+        stateObj.splitPanelEl,
+        joinedThought,
+        langMode,
+        w.state === 'working'
+      );
+      // Put newest paragraphs at the front of the translation queue
+      if (missing.length > 6) {
+        collectUncached(missing.slice(-6), true);
+        collectUncached(missing.slice(0, -6), false);
+      } else {
+        collectUncached(missing, true);
+      }
+
+      const toolsFrag = document.createDocumentFragment();
+      for (let k = 0; k < allTools.length; k++) {
+        const formatted = formatSwarmToolChip(allTools[k]);
+        const chip = document.createElement('span');
+        chip.className = 'tool-chip ' + (formatted.isRunning ? 'running' : 'done');
+        chip.textContent = formatted.text;
+        toolsFrag.appendChild(chip);
+      }
+      stateObj.splitToolsEl.replaceChildren(toolsFrag);
+    }
+
+    const combinedMissing = [...uncachedPriority, ...uncachedOlder];
+    if (combinedMissing.length > 0 && langMode !== 'orig') {
+      scheduleSwarmTranslation(combinedMissing, 60);
     }
   }
 
-  function renderBeeCardHtml(w, data) {
-    const boardList = (data && Array.isArray(data.board)) ? data.board : [];
-    const plan = data ? data.plan : null;
-    const stateMap = {
-      working: { cls: 'working', label: '⚡ 干活中' },
-      waiting: { cls: w.donePosted ? 'done' : 'waiting', label: w.donePosted ? '✓ 已交卷' : '💤 待命中' },
-      killed: { cls: 'killed', label: '✓ 已收队' },
-    };
-    const st = stateMap[w.state] || stateMap.waiting;
-    const isAlive = w.state !== 'killed';
-    const isExpanded = expandedWorkerNames.has(w.name);
+  function formatSwarmActiveAgo(sec) {
+    if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '';
+    if (sec < 3) return '刚刚活跃';
+    if (sec < 60) return `${Math.round(sec)}秒前活跃`;
+    if (sec < 3600) return `${Math.floor(sec / 60)}分前活跃`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}小时前活跃`;
+    return `${Math.floor(sec / 86400)}天前活跃`;
+  }
+
+  function createOrUpdatePrimaryBeeCard(w, sid, data, langMode, layoutMode) {
+    const stateKey = `${sid}::${w.name}`;
+    let st = swarmCardStates.get(stateKey);
+    if (!st) {
+      const cardEl = document.createElement('div');
+      cardEl.className = 'swarm-bee-card';
+      cardEl.dataset.workerCard = w.name;
+
+      const hdrEl = document.createElement('div');
+      hdrEl.className = 'swarm-bee-hdr';
+      cardEl.appendChild(hdrEl);
+
+      const timelineEl = document.createElement('div');
+      timelineEl.className = 'thought-timeline swarm-thought-timeline';
+      timelineEl.dataset.layout = layoutMode;
+
+      const interleavedEl = document.createElement('div');
+      interleavedEl.className = 'thought-interleaved';
+      const splitPanelEl = document.createElement('div');
+      splitPanelEl.className = 'thought-panel';
+      const splitToolsEl = document.createElement('div');
+      splitToolsEl.className = 'tool-strip split-tools';
+
+      timelineEl.appendChild(interleavedEl);
+      timelineEl.appendChild(splitPanelEl);
+      timelineEl.appendChild(splitToolsEl);
+      cardEl.appendChild(timelineEl);
+
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'swarm-bee-empty-hint';
+      emptyEl.style.display = 'none';
+      cardEl.appendChild(emptyEl);
+
+      st = {
+        cardEl,
+        hdrEl,
+        timelineEl,
+        interleavedEl,
+        splitPanelEl,
+        splitToolsEl,
+        emptyEl,
+        hdrSig: '',
+        sig: '',
+        stepSegCache: new Map(),
+      };
+      swarmCardStates.set(stateKey, st);
+    }
+
+    const cached = workerTrajectoryCache.get(stateKey);
+    const effStepCount = Math.max(
+      Number(w.stepCount || 0),
+      Number((cached && cached.data && cached.data.stepCount) || 0)
+    );
+    const fullModel = formatOfficialModelBadge(w.model || w.rawModel || '');
+    const isNeon = /neon/i.test(fullModel);
     const isStalled = Boolean(w.stalledWarn) || (
       w.state === 'working' &&
       typeof w.lastActiveSecAgo === 'number' &&
       w.lastActiveSecAgo > 90 &&
       !isInfraBee(w.name)
     );
-    const dutyZh = resolveBeeChineseRole(w, boardList, plan);
-    const actionTxt = resolveBeeActionSummary(w, boardList, plan);
-    const latestThought = String(w.latestThinking || w.thinkingSummary || '').trim();
-    const fullModel = formatOfficialModelBadge(w.model || w.rawModel || '');
-    const isNeon = /neon/i.test(fullModel);
-    const stepNum = Number(w.stepCount || 0);
-    const stepHtml = stepNum > 0 ? `<span class="swarm-step-pill">Step #${stepNum}</span>` : '';
-    const lastSeqHtml = w.lastPostSeq > 0 ? `<span>· #${Number(w.lastPostSeq)}</span>` : '';
-    const toolCodeBadge = w.lastTool ? `<code>${escHtml(w.lastTool)}</code>` : '';
-    const stallHtml = isStalled ? `<span class="swarm-stall-warn">⚠️ 疑似卡住</span>` : '';
 
-    let liveBoxHtml = '';
-    if (latestThought || actionTxt) {
-      liveBoxHtml = `<div class="swarm-bee-action">` +
-        (latestThought ? `<div class="swarm-bee-thought-line">💭 ${escHtml(latestThought)}</div>` : '') +
-        (actionTxt ? `<div class="swarm-shimmer-line">${w.state === 'working' ? '🔧 <strong>正在做：</strong>' : '📌 <strong>最近动作：</strong>'}${escHtml(actionTxt)}</div>` : '') +
-        `</div>`;
+    let statusCls = 'waiting';
+    let statusText = '⏳ 待命中';
+    if (w.state === 'working') {
+      statusCls = 'working';
+      statusText = effStepCount > 0 ? `⚡ 思考执行中 · Step #${effStepCount}` : '⚡ 思考执行中';
+    } else if (w.state === 'killed' || w.donePosted) {
+      statusCls = 'done';
+      statusText = effStepCount > 0 ? `✓ 已完成 · Step #${effStepCount}` : '✓ 已完成';
+    } else {
+      statusCls = 'waiting';
+      statusText = effStepCount > 0 ? `⏳ 待命监听 · Step #${effStepCount}` : '⏳ 待命监听';
     }
 
-    const ctrlBtnsHtml = isAlive
-      ? `<div class="swarm-bee-ctrls">` +
-        `<button class="swarm-ctrl-btn ask" type="button" data-bee-ctrl="ask" data-bee-name="${escHtml(w.name)}" title="向该工蜂转达追问或补充说明">💬 追问</button>` +
-        `<button class="swarm-ctrl-btn stop" type="button" data-bee-ctrl="stop" data-bee-name="${escHtml(w.name)}" title="停止并回收该工蜂">⏹ 叫停</button>` +
-        `</div>`
-      : '';
+    const hdrSig = `${w.state}:${fullModel}:${statusCls}:${statusText}:${isStalled ? 1 : 0}`;
+    if (st.hdrSig !== hdrSig) {
+      st.hdrSig = hdrSig;
+      st.cardEl.classList.toggle('working', w.state === 'working');
+      st.cardEl.classList.toggle('stalled', isStalled);
 
-    const trajHtml = isExpanded ? renderWorkerTrajectoryHtml(w, data) : '';
+      const stallHtml = isStalled ? `<span class="swarm-stall-warn">⚠️ 疑似卡住</span>` : '';
+      const askBtnHtml = w.state !== 'killed'
+        ? `<button class="swarm-ctrl-btn ask" type="button" data-bee-ctrl="ask" data-bee-name="${escHtml(w.name)}" title="向 @${escHtml(w.name)} 追问或补充指令" aria-label="向 @${escHtml(w.name)} 追问">💬</button>`
+        : '';
+      const stopBtnHtml = w.state === 'working'
+        ? `<button class="swarm-ctrl-btn stop" type="button" data-bee-ctrl="stop" data-bee-name="${escHtml(w.name)}" title="停止并回收工蜂 @${escHtml(w.name)}">⏹ 叫停</button>`
+        : '';
 
-    return `
-      <div class="swarm-bee-card ${w.state === 'working' ? 'working' : ''}${isStalled ? ' stalled' : ''}${isExpanded ? ' expanded' : ''}" data-worker-card="${escHtml(w.name)}">
-        <div class="swarm-bee-top">
-          <div class="swarm-bee-identity">
-            <div class="swarm-bee-duty">${escHtml(dutyZh)}</div>
-            <div class="swarm-bee-subline">
-              <span class="swarm-bee-name">@${escHtml(w.name)}</span>
-              <span class="swarm-model-pill${isNeon ? ' neon' : ''}">${escHtml(fullModel)}</span>
-              ${stepHtml}
-              <span>${escHtml(formatAgoShort(w.lastActiveSecAgo))}${lastSeqHtml}</span>
-            </div>
-          </div>
-          <div class="swarm-bee-badges">
-            ${stallHtml}
-            <span class="swarm-state-pill ${st.cls}">${st.label}</span>
-          </div>
-        </div>
-        ${liveBoxHtml}
-        <div class="swarm-bee-foot">
-          <div class="swarm-bee-meta">
-            <span class="swarm-traj-toggle-hint">${isExpanded ? '收起轨迹 ▴' : '展开轨迹 ▾'}</span>
-            ${toolCodeBadge}
-          </div>
-          ${ctrlBtnsHtml}
-        </div>
-        ${trajHtml}
-      </div>`;
+      st.hdrEl.innerHTML =
+        `<div class="swarm-bee-hdr-left">` +
+        `<span class="swarm-bee-name">@${escHtml(w.name)}</span>` +
+        `<span class="swarm-model-pill${isNeon ? ' neon' : ''}">${escHtml(fullModel)}</span>` +
+        `<span class="swarm-state-pill ${statusCls}">${escHtml(statusText)}</span>` +
+        `<span class="swarm-active-ago" style="display:none"></span>` +
+        stallHtml +
+        `</div>` +
+        ((askBtnHtml || stopBtnHtml) ? `<div class="swarm-bee-ctrls">${askBtnHtml}${stopBtnHtml}</div>` : '');
+    }
+
+    const agoEl = st.hdrEl.querySelector('.swarm-active-ago');
+    if (agoEl) {
+      const rawSec = typeof w.lastActiveSecAgo === 'number'
+        ? w.lastActiveSecAgo
+        : (cached && cached.data && typeof cached.data.lastActiveSecAgo === 'number'
+          ? cached.data.lastActiveSecAgo + Math.max(0, Math.round((Date.now() - (cached.fetchedAt || Date.now())) / 1000))
+          : null);
+      const agoTxt = formatSwarmActiveAgo(rawSec);
+      if (agoEl.textContent !== agoTxt) agoEl.textContent = agoTxt;
+      agoEl.style.display = agoTxt ? '' : 'none';
+    }
+
+    renderWorkerTimelineIntoDom(st, w, sid, data, langMode, layoutMode);
+    return st.cardEl;
   }
 
-  function renderCoordinatorBarHtml(coord, data) {
-    const c = coord || {
-      name: 'coordinator',
-      role: 'coordinator',
-      state: isBusy ? 'working' : 'waiting',
-      model: '',
-    };
-    const fullModel = formatOfficialModelBadge(c.model || '', { isCoordinator: true });
-    const isNeon = /neon/i.test(fullModel);
-    const isWorking = c.state === 'working' || isBusy;
-    const stepNum = Number(c.stepCount || 0);
-    const isExpanded = expandedWorkerNames.has('coordinator');
-    const subTxt = c.latestThinking
-      ? `💭 ${c.latestThinking}`
-      : (c.lastPostSeq ? `最新派工指令 #${c.lastPostSeq} · 统筹全局蜂群与验收闭环` : '统筹全局蜂群派工、看板调度与验收闭环');
-
-    return `
-      <div class="swarm-coord-bar${isExpanded ? ' expanded' : ''}" data-worker-card="coordinator">
-        <div class="swarm-coord-main">
-          <div class="swarm-coord-left">
-            <span class="swarm-coord-crown" aria-hidden="true">👑</span>
-            <span class="swarm-coord-name">Coordinator 主脑</span>
-            <span class="swarm-model-pill${isNeon ? ' neon' : ''}">${escHtml(fullModel)}</span>
-            ${stepNum > 0 ? `<span class="swarm-step-pill">Step #${stepNum}</span>` : ''}
-          </div>
-          <div class="swarm-bee-badges">
-            <span class="swarm-state-pill ${isWorking ? 'working' : 'done'}">${isWorking ? '⚡ 调度中' : '🟢 在线'}</span>
-          </div>
-        </div>
-        <div class="swarm-coord-sub">${escHtml(subTxt)}</div>
-        ${isExpanded ? renderWorkerTrajectoryHtml({ ...c, name: 'coordinator' }, data) : ''}
-      </div>`;
-  }
-
-  function jumpToSwarmBoardSeq(targetSeq) {
-    if (!targetSeq || !latestSwarmData) return;
-    setSwarmTab('board');
-    if (currentBoardFilter) {
-      const existing = swarmBoardMount && swarmBoardMount.querySelector(`[data-seq="${targetSeq}"]`);
-      if (!existing) {
-        currentBoardFilter = '';
-        renderSwarmBoardTab(latestSwarmData);
+  function renderEarlyRetiredSection(earlyWorkers, sid, data, langMode, layoutMode) {
+    if (!swarmRetiredMount) return;
+    if (!earlyWorkers.length) {
+      if (swarmRetiredRenderSig !== 'empty') {
+        swarmRetiredRenderSig = 'empty';
+        swarmRetiredMount.textContent = '';
       }
-    }
-    const el = swarmBoardMount && swarmBoardMount.querySelector(`[data-seq="${targetSeq}"]`);
-    if (!el) {
-      showToast(`消息 #${targetSeq} 早于当前缓存窗口`);
       return;
     }
-    if (el.tagName === 'DETAILS') {
-      el.open = true;
-    } else {
-      const body = el.querySelector('.swarm-post-body');
-      if (body && body.classList.contains('collapsed')) {
-        body.classList.remove('collapsed');
-        el.dataset.expanded = '1';
-        const btn = el.querySelector('.swarm-expand-btn');
-        if (btn) btn.textContent = '收起内容 ▴';
-      }
-    }
-    el.classList.remove('swarm-seq-flash');
-    void el.offsetWidth;
-    el.classList.add('swarm-seq-flash');
-    try {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } catch (_) {
-      el.scrollIntoView();
-    }
-  }
 
-  function jumpToWorkerTrajectory(workerName) {
-    if (!workerName || !latestSwarmData) return;
-    const sid = latestSwarmData.sessionId || currentSessionId || '';
-    expandedWorkerNames.add(workerName);
+    const expKey = Array.from(expandedRetiredWorkers).sort().join(',');
+    const retSig = `${sid}:${earlyWorkers.length}:${earlyWorkers
+      .slice(0, 12)
+      .map((w) => `${w.name}:${w.state}:${w.stepCount || 0}`)
+      .join('|')}:${expKey}:${langMode}:${layoutMode}:${swarmRetiredDetailsOpen ? 1 : 0}`;
 
-    const ovPanel = document.getElementById('swarm-panel-overview');
-    let card = ovPanel && ovPanel.querySelector(`[data-worker-card="${CSS.escape(workerName)}"]`);
-    if (card && currentSwarmTab === 'overview') {
-      refreshMountedTrajectoryDom(workerName);
-      fetchWorkerTrajectory(sid, workerName, false);
-    } else {
-      // Switch to Members tab (opening Retired group if the worker is retired)
-      const hitW = (latestSwarmData.workers || []).find((x) => x && x.name === workerName);
-      if (hitW && hitW.state === 'killed') {
-        membersRetiredOpen = true;
-      }
-      setSwarmTab('members');
-      renderSwarmMembersTab(latestSwarmData);
-      fetchWorkerTrajectory(sid, workerName, false);
-      const memPanel = document.getElementById('swarm-panel-members');
-      card = memPanel && memPanel.querySelector(`[data-worker-card="${CSS.escape(workerName)}"]`);
+    let detailsEl = swarmRetiredMount.querySelector('details.swarm-quiet-details');
+    if (detailsEl) {
+      swarmRetiredDetailsOpen = detailsEl.open;
     }
 
-    if (card) {
-      card.classList.remove('swarm-seq-flash');
-      void card.offsetWidth;
-      card.classList.add('swarm-seq-flash');
-      try {
-        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      } catch (_) {}
-    }
-  }
-
-  if (swarmDrawerBodyEl) {
-    swarmDrawerBodyEl.addEventListener('click', (e) => {
-      const target = e.target;
-      if (!target || !target.closest) return;
-
-      // 1. [💬 追问] / [⏹ 叫停] control buttons
-      const ctrlBtn = target.closest('button[data-bee-ctrl]');
-      if (ctrlBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        const ctrl = ctrlBtn.getAttribute('data-bee-ctrl');
-        const beeName = ctrlBtn.getAttribute('data-bee-name') || '';
-        if (!beeName || !inputEl) return;
-        closeSwarmDrawer();
-        if (ctrl === 'ask') {
-          const prefill = `请向工蜂 @${beeName} 转达：`;
-          inputEl.value = prefill;
-          composerHeightMode = 'auto';
-          resizeInput();
-          saveDraftState();
-          inputEl.focus();
-          try { inputEl.setSelectionRange(prefill.length, prefill.length); } catch (_) {}
-        } else if (ctrl === 'stop') {
-          const stopPrompt = `请立即停止并回收工蜂 @${beeName}`;
-          inputEl.value = stopPrompt;
-          composerHeightMode = 'auto';
-          resizeInput();
-          saveDraftState();
-          syncSendBtnState();
-          inputEl.focus();
-          try { inputEl.setSelectionRange(stopPrompt.length, stopPrompt.length); } catch (_) {}
-          showToast(`已填入叫停 @${beeName} 指令，点发送即可执行`);
+    if (swarmRetiredRenderSig === retSig && detailsEl) {
+      // Still update any expanded retired bee's timeline incrementally if its trajectory just loaded
+      expandedRetiredWorkers.forEach((wName) => {
+        const hitW = earlyWorkers.find((x) => x.name === wName);
+        if (!hitW) return;
+        const retState = swarmCardStates.get(`${sid}::retired::${wName}`);
+        if (retState) {
+          renderWorkerTimelineIntoDom(retState, hitW, sid, data, langMode, layoutMode);
         }
-        return;
-      }
+      });
+      return;
+    }
+    swarmRetiredRenderSig = retSig;
 
-      // 2. Clickable #seq pill jump
-      const seqPill = target.closest('.swarm-seq-pill[data-target-seq]');
-      if (seqPill) {
-        e.preventDefault();
-        e.stopPropagation();
-        jumpToSwarmBoardSeq(Number(seqPill.getAttribute('data-target-seq') || 0));
-        return;
-      }
-
-      // 3. Board member filter pill
-      const filterPill = target.closest('button[data-board-filter]');
-      if (filterPill) {
-        e.preventDefault();
-        e.stopPropagation();
-        const nextFilter = filterPill.getAttribute('data-board-filter') || '';
-        currentBoardFilter = (currentBoardFilter === nextFilter && nextFilter !== '') ? '' : nextFilter;
-        if (latestSwarmData) renderSwarmBoardTab(latestSwarmData);
-        return;
-      }
-
-      // 4. Jump from Trajectory header to Board filtered by worker
-      const openBoardBtn = target.closest('button[data-open-board-who]');
-      if (openBoardBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        const who = openBoardBtn.getAttribute('data-open-board-who') || '';
-        currentBoardFilter = who;
-        setSwarmTab('board');
-        if (latestSwarmData) renderSwarmBoardTab(latestSwarmData);
-        if (swarmDrawerBodyEl) swarmDrawerBodyEl.scrollTop = 0;
-        return;
-      }
-
-      // 5. Thread task row -> jump to worker trajectory
-      const jumpBtn = target.closest('[data-jump-worker]');
-      if (jumpBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        jumpToWorkerTrajectory(jumpBtn.getAttribute('data-jump-worker') || '');
-        return;
-      }
-
-      // 6. Switch to Members tab shortcut
-      const goMembersBtn = target.closest('[data-go-swarm-members]');
-      if (goMembersBtn) {
-        e.preventDefault();
-        e.stopPropagation();
-        membersRetiredOpen = true;
-        setSwarmTab('members');
-        if (latestSwarmData) renderSwarmMembersTab(latestSwarmData);
-        return;
-      }
-
-      // 7. Accordion toggle on Worker Card / Coordinator Bar (ignore clicks on links/chips/inputs inside trajectory)
-      if (target.closest('a, button, summary, input, .local-file-chip')) return;
-      const workerCard = target.closest('[data-worker-card]');
-      if (workerCard) {
-        const wName = workerCard.getAttribute('data-worker-card') || '';
-        if (!wName) return;
-        const sid = (latestSwarmData && latestSwarmData.sessionId) || currentSessionId || '';
-        if (expandedWorkerNames.has(wName)) {
-          expandedWorkerNames.delete(wName);
-          refreshMountedTrajectoryDom(wName);
-        } else {
-          expandedWorkerNames.add(wName);
-          refreshMountedTrajectoryDom(wName);
-          fetchWorkerTrajectory(sid, wName, false);
+    if (!detailsEl) {
+      detailsEl = document.createElement('details');
+      detailsEl.className = 'swarm-quiet-details';
+      detailsEl.id = 'swarm-retired-details';
+      detailsEl.addEventListener('toggle', () => {
+        swarmRetiredDetailsOpen = detailsEl.open;
+        if (detailsEl.open && latestSwarmData) {
+          swarmRetiredRenderSig = '';
+          renderSwarmDrawerContents(latestSwarmData);
         }
+      });
+      const sumEl = document.createElement('summary');
+      detailsEl.appendChild(sumEl);
+      const listEl = document.createElement('div');
+      listEl.className = 'swarm-retired-list';
+      detailsEl.appendChild(listEl);
+      swarmRetiredMount.replaceChildren(detailsEl);
+    }
+
+    detailsEl.open = swarmRetiredDetailsOpen;
+    const sumEl = detailsEl.querySelector('summary');
+    if (sumEl) {
+      sumEl.innerHTML =
+        `<span class="swarm-quiet-sum-left"><span class="swarm-quiet-arrow">▸</span>` +
+        `<span>早期已收队工蜂 (${earlyWorkers.length})</span></span>`;
+    }
+
+    const listEl = detailsEl.querySelector('.swarm-retired-list');
+    if (!swarmRetiredDetailsOpen || !listEl) return;
+
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < earlyWorkers.length; i++) {
+      const w = earlyWorkers[i];
+      const itemEl = document.createElement('div');
+      itemEl.className = 'swarm-retired-item';
+      const fullModel = formatOfficialModelBadge(w.model || w.rawModel || '');
+      const isNeon = /neon/i.test(fullModel);
+      const isExp = expandedRetiredWorkers.has(w.name);
+      const stepPart = Number(w.stepCount || 0) > 0 ? ` · Step #${Number(w.stepCount)}` : '';
+      const badgeTxt = w.state === 'killed' ? `✓ 已收队${stepPart}` : `⏳ 巡检待命${stepPart}`;
+
+      const rowBtn = document.createElement('button');
+      rowBtn.type = 'button';
+      rowBtn.className = 'swarm-retired-row-btn';
+      rowBtn.dataset.toggleRetiredBee = w.name;
+      rowBtn.innerHTML =
+        `<span class="swarm-retired-row-left">` +
+        `<span class="swarm-bee-name">@${escHtml(w.name)}</span>` +
+        `<span class="swarm-model-pill${isNeon ? ' neon' : ''}">${escHtml(fullModel)}</span>` +
+        `</span>` +
+        `<span class="swarm-state-pill done">${escHtml(badgeTxt)} ${isExp ? '▴' : '▾'}</span>`;
+      itemEl.appendChild(rowBtn);
+
+      if (isExp) {
+        const retKey = `${sid}::retired::${w.name}`;
+        let retSt = swarmCardStates.get(retKey);
+        if (!retSt) {
+          const bodyWrap = document.createElement('div');
+          bodyWrap.className = 'swarm-retired-body';
+          const timelineEl = document.createElement('div');
+          timelineEl.className = 'thought-timeline swarm-thought-timeline';
+          const interleavedEl = document.createElement('div');
+          interleavedEl.className = 'thought-interleaved';
+          const splitPanelEl = document.createElement('div');
+          splitPanelEl.className = 'thought-panel';
+          const splitToolsEl = document.createElement('div');
+          splitToolsEl.className = 'tool-strip split-tools';
+          timelineEl.appendChild(interleavedEl);
+          timelineEl.appendChild(splitPanelEl);
+          timelineEl.appendChild(splitToolsEl);
+          const emptyEl = document.createElement('div');
+          emptyEl.className = 'swarm-bee-empty-hint';
+          emptyEl.style.display = 'none';
+          bodyWrap.appendChild(timelineEl);
+          bodyWrap.appendChild(emptyEl);
+          retSt = {
+            bodyWrap,
+            timelineEl,
+            interleavedEl,
+            splitPanelEl,
+            splitToolsEl,
+            emptyEl,
+            sig: '',
+            stepSegCache: new Map(),
+          };
+          swarmCardStates.set(retKey, retSt);
+        }
+        renderWorkerTimelineIntoDom(retSt, w, sid, data, langMode, layoutMode);
+        itemEl.appendChild(retSt.bodyWrap);
       }
-    });
+
+      frag.appendChild(itemEl);
+    }
+    listEl.replaceChildren(frag);
   }
 
   function summarizeCoordBrief(post) {
@@ -5475,311 +5890,72 @@
     };
   }
 
-  function renderSwarmOverviewTab(data, workerByName) {
-    const plan = data.plan;
-    const workers = Array.isArray(data.workers) ? data.workers : [];
-    const realWorkers = workers.filter((w) => w && !isInfraBee(w.name));
-
-    // 1. Goal & Segmented Progress Card
-    if (swarmPlanMount) {
-      const taskKeys = plan && plan.tasks ? Object.keys(plan.tasks).filter((k) => !isInfraBee(k)) : [];
-      let totalCnt = taskKeys.length || realWorkers.length;
-      let doneCnt = 0;
-      let workingCnt = 0;
-      let waitingCnt = 0;
-      let stalledCnt = 0;
-
-      if (taskKeys.length > 0) {
-        for (const k of taskKeys) {
-          const w = workerByName.get(k);
-          if (w && (w.state === 'killed' || w.donePosted)) doneCnt++;
-          else if (w && w.state === 'working') workingCnt++;
-          else waitingCnt++;
-        }
-      } else {
-        for (const w of realWorkers) {
-          if (w.state === 'killed' || w.donePosted) doneCnt++;
-          else if (w.state === 'working') workingCnt++;
-          else waitingCnt++;
-        }
+  function renderFoldedRawBoardSection(data) {
+    if (!swarmBoardFoldMount) return;
+    const boardList = Array.isArray(data && data.board) ? data.board : [];
+    const headSeq = Number((data && data.headSeq) || 0);
+    if (!boardList.length) {
+      if (swarmBoardRenderSig !== 'empty') {
+        swarmBoardRenderSig = 'empty';
+        swarmBoardFoldMount.textContent = '';
       }
-      for (const w of realWorkers) {
-        if (w.stalledWarn) stalledCnt++;
-      }
-
-      const safeTotal = Math.max(1, totalCnt);
-      const donePct = Math.round((doneCnt / safeTotal) * 100);
-      const workPct = Math.round((workingCnt / safeTotal) * 100);
-      const waitPct = Math.max(0, 100 - donePct - workPct);
-      const goalTitle = (plan && plan.goal && plan.goal.title) || data.title || '当前蜂群协作目标';
-      const goalLine = (plan && plan.goal && plan.goal.line) || '';
-
-      swarmPlanMount.innerHTML = `
-        <div class="swarm-goal-card" id="swarm-plan-overview">
-          <div class="swarm-goal-eyebrow">
-            <span>🎯 GOAL · 任务总览</span>
-            <span class="swarm-goal-stat">${doneCnt} / ${totalCnt} 完成 (${donePct}%)</span>
-          </div>
-          <div class="swarm-goal-title">${escHtml(goalTitle)}</div>
-          ${goalLine ? `<div class="swarm-goal-line">${escHtml(goalLine)}</div>` : ''}
-          <div class="swarm-seg-bar" role="progressbar" aria-valuenow="${donePct}" aria-valuemin="0" aria-valuemax="100">
-            ${donePct > 0 ? `<i class="done" style="width:${donePct}%"></i>` : ''}
-            ${workPct > 0 ? `<i class="working" style="width:${workPct}%"></i>` : ''}
-            ${waitPct > 0 ? `<i class="waiting" style="width:${waitPct}%"></i>` : ''}
-          </div>
-          <div class="swarm-goal-chips">
-            ${workingCnt > 0 ? `<span class="swarm-goal-chip working"><i></i>${workingCnt} 运行中</span>` : ''}
-            ${waitingCnt > 0 ? `<span class="swarm-goal-chip waiting"><i></i>${waitingCnt} 待命/待派</span>` : ''}
-            <span class="swarm-goal-chip done"><i></i>${doneCnt} 已完成</span>
-            ${stalledCnt > 0 ? `<span class="swarm-goal-chip stalled">⚠️ ${stalledCnt} 疑似卡顿</span>` : ''}
-          </div>
-        </div>`;
-    }
-
-    // 2. Coordinator Status Bar
-    if (swarmCoordMount) {
-      swarmCoordMount.innerHTML = renderCoordinatorBarHtml(data.coordinator, data);
-    }
-
-    // 3. Running / Recent Workers Cards
-    if (swarmWorkersMount) {
-      const activeNonInfra = workers.filter((w) => w && w.state !== 'killed' && !isInfraBee(w.name));
-      const activeInfra = workers.filter((w) => w && w.state !== 'killed' && isInfraBee(w.name));
-      const retiredWorkers = workers.filter((w) => w && w.state === 'killed');
-      const displayWorkers = activeNonInfra.length > 0
-        ? [...activeNonInfra, ...activeInfra]
-        : (activeInfra.length > 0 ? [...activeInfra, ...retiredWorkers.slice(0, 3)] : retiredWorkers.slice(0, 4));
-
-      const hdrLabel = activeNonInfra.length > 0
-        ? `活跃工蜂与实时轨迹 (${activeNonInfra.length})`
-        : `近期完成工蜂 (${displayWorkers.length})`;
-      const retiredMoreBtn = retiredWorkers.length > (activeNonInfra.length > 0 ? 0 : displayWorkers.length)
-        ? `<button type="button" class="swarm-traj-link-btn" data-go-swarm-members="1">查看全部 ${workers.length} 名成员 ▸</button>`
-        : '';
-
-      let html = `<div class="swarm-sec-hdr"><span>${escHtml(hdrLabel)}</span>${retiredMoreBtn}</div>`;
-      if (displayWorkers.length > 0) {
-        html += `<div class="swarm-bee-grid">${displayWorkers.map((w) => renderBeeCardHtml(w, data)).join('')}</div>`;
-      } else {
-        html += `<div style="margin-bottom:10px;padding:10px 12px;border-radius:11px;background:var(--surface);border:1px solid var(--border);font-size:12.5px;color:var(--text-muted)">暂无工蜂记录。</div>`;
-      }
-      swarmWorkersMount.innerHTML = html;
-    }
-
-    // 4. Flat Mobile-Friendly Threads Task Group Cards
-    if (swarmThreadsMount) {
-      const threads = (plan && Array.isArray(plan.threads)) ? plan.threads : [];
-      if (!threads.length) {
-        swarmThreadsMount.innerHTML = '';
-        return;
-      }
-      const threadsHtml = threads
-        .map((th) => {
-          const tNames = Array.isArray(th.tasks) ? th.tasks : [];
-          let thDone = 0;
-          let thWorking = 0;
-          const segHtmls = [];
-          const rowsHtml = tNames
-            .map((tName) => {
-              const w = workerByName.get(tName);
-              const isDone = Boolean(w && (w.state === 'killed' || w.donePosted));
-              const isWork = Boolean(w && w.state === 'working');
-              const dotCls = isWork ? 'working' : (isDone ? 'done' : (w ? 'waiting' : 'queued'));
-              if (isDone) thDone++;
-              else if (isWork) thWorking++;
-              segHtmls.push(`<i class="${dotCls === 'queued' ? 'waiting' : dotCls}" style="flex:1"></i>`);
-
-              const taskDesc = (plan.tasks && plan.tasks[tName])
-                ? plan.tasks[tName]
-                : (w ? resolveBeeChineseRole(w, data.board, plan) : '待派发任务');
-              const shortModel = w && w.model ? formatOfficialModelBadge(w.model) : '';
-
-              return `
-                <button type="button" class="swarm-thread-task-row" data-jump-worker="${escHtml(tName)}">
-                  <span class="swarm-thread-task-left">
-                    <span class="swarm-task-dot ${dotCls}">${isDone ? '✓' : ''}</span>
-                    <span class="swarm-thread-task-body">
-                      <span class="swarm-thread-task-who">
-                        <span>@${escHtml(tName)}</span>
-                        ${shortModel ? `<span class="swarm-model-pill${/neon/i.test(shortModel) ? ' neon' : ''}" style="font-size:10px;padding:0 6px">${escHtml(shortModel)}</span>` : ''}
-                      </span>
-                      <span class="swarm-thread-task-desc">${escHtml(taskDesc)}</span>
-                    </span>
-                  </span>
-                  <span class="swarm-thread-task-chev">▸</span>
-                </button>`;
-            })
-            .join('');
-
-          const thDotCls = thWorking > 0 ? 'working' : (tNames.length > 0 && thDone === tNames.length ? 'done' : 'waiting');
-          return `
-            <div class="swarm-thread-card">
-              <div class="swarm-thread-hdr">
-                <div class="swarm-thread-title-wrap">
-                  <span class="swarm-thread-dot ${thDotCls}"></span>
-                  <span class="swarm-thread-title">${escHtml(th.title || th.id || '任务分组')}</span>
-                </div>
-                <div class="swarm-thread-prog">
-                  ${segHtmls.length ? `<span class="swarm-thread-mbar">${segHtmls.join('')}</span>` : ''}
-                  <span>${thDone}/${tNames.length}</span>
-                </div>
-              </div>
-              ${th.goal ? `<div class="swarm-thread-goal">${escHtml(th.goal)}</div>` : ''}
-              ${rowsHtml ? `<div class="swarm-thread-tasks">${rowsHtml}</div>` : ''}
-            </div>`;
-        })
-        .join('');
-
-      swarmThreadsMount.innerHTML =
-        `<div class="swarm-sec-hdr"><span>THREADS · 任务分组进度 (${threads.length})</span></div>` +
-        `<div class="swarm-threads-list">${threadsHtml}</div>`;
-    }
-  }
-
-  function renderSwarmMembersTab(data) {
-    if (!swarmMembersMount) return;
-    const workers = Array.isArray(data.workers) ? data.workers : [];
-    const q = currentMembersQuery.toLowerCase();
-
-    const prevRetEl = swarmMembersMount.querySelector('details.swarm-retired-details');
-    if (prevRetEl) {
-      membersRetiredOpen = prevRetEl.open;
-    }
-
-    const matchWorker = (w) => {
-      if (!q) return true;
-      const duty = resolveBeeChineseRole(w, data.board, data.plan).toLowerCase();
-      const mod = formatOfficialModelBadge(w.model || '').toLowerCase();
-      return (
-        String(w.name || '').toLowerCase().includes(q) ||
-        duty.includes(q) ||
-        mod.includes(q)
-      );
-    };
-
-    const activeGroup = workers.filter((w) => w && w.state === 'working' && matchWorker(w));
-    const waitingGroup = workers.filter((w) => w && w.state === 'waiting' && matchWorker(w));
-    const retiredGroup = workers.filter((w) => w && w.state === 'killed' && matchWorker(w));
-
-    let html = '';
-    if (!q || 'coordinator主脑'.includes(q)) {
-      html += `<div class="swarm-sec-hdr"><span>COORDINATOR · 主脑</span></div>`;
-      html += renderCoordinatorBarHtml(data.coordinator, data);
-    }
-
-    if (activeGroup.length > 0) {
-      html += `<div class="swarm-sec-hdr"><span>ACTIVE · 运行中 (${activeGroup.length})</span></div>`;
-      html += `<div class="swarm-bee-grid">${activeGroup.map((w) => renderBeeCardHtml(w, data)).join('')}</div>`;
-    }
-
-    if (waitingGroup.length > 0) {
-      html += `<div class="swarm-sec-hdr"><span>STANDING BY · 待命 (${waitingGroup.length})</span></div>`;
-      html += `<div class="swarm-bee-grid">${waitingGroup.map((w) => renderBeeCardHtml(w, data)).join('')}</div>`;
-    }
-
-    if (retiredGroup.length > 0) {
-      const openAttr = (membersRetiredOpen || Boolean(q)) ? ' open' : '';
-      html += `
-        <details class="swarm-retired-details"${openAttr}>
-          <summary>已收队 Retired (${retiredGroup.length})</summary>
-          <div class="swarm-bee-grid" style="margin-top:10px;margin-bottom:2px">
-            ${retiredGroup.map((w) => renderBeeCardHtml(w, data)).join('')}
-          </div>
-        </details>`;
-    }
-
-    if (!html) {
-      html = `<div style="padding:14px;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--text-muted);font-size:12.8px">没有匹配「${escHtml(currentMembersQuery)}」的成员。</div>`;
-    }
-
-    swarmMembersMount.innerHTML = html;
-    const newRetEl = swarmMembersMount.querySelector('details.swarm-retired-details');
-    if (newRetEl) {
-      newRetEl.addEventListener('toggle', () => {
-        membersRetiredOpen = newRetEl.open;
-      });
-    }
-  }
-
-  function postMatchesBoardFilter(post, filterWho) {
-    if (!filterWho) return true;
-    if (!post) return false;
-    if (post.agent === filterWho) return true;
-    const esc = filterWho.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`@${esc}(?![\\w-])`, 'i').test(String(post.text || ''));
-  }
-
-  function renderSwarmBoardTab(data) {
-    if (!swarmBoardMount) return;
-    const boardList = Array.isArray(data.board) ? data.board : [];
-    const workers = Array.isArray(data.workers) ? data.workers : [];
-    const workerByName = new Map();
-    for (const w of workers) {
-      if (w && w.name) workerByName.set(w.name, w);
-    }
-
-    // Build top filter pills (`[全部]` + `@coordinator` + active/recent posters)
-    if (swarmBoardFiltersEl) {
-      const countsByMember = new Map();
-      for (const p of boardList) {
-        if (!p || !p.agent) continue;
-        countsByMember.set(p.agent, (countsByMember.get(p.agent) || 0) + 1);
-      }
-      const pillNames = [];
-      const pushUnique = (nm) => {
-        if (nm && !pillNames.includes(nm)) pillNames.push(nm);
-      };
-      if (countsByMember.has('coordinator')) pushUnique('coordinator');
-      for (const w of workers) {
-        if (w && w.state !== 'killed' && !isInfraBee(w.name)) pushUnique(w.name);
-      }
-      for (const [ag] of countsByMember.entries()) {
-        if (!isInfraBee(ag) && pillNames.length < 10) pushUnique(ag);
-      }
-      if (currentBoardFilter && !pillNames.includes(currentBoardFilter)) {
-        pushUnique(currentBoardFilter);
-      }
-
-      let pillsHtml =
-        `<button type="button" class="swarm-filter-pill${!currentBoardFilter ? ' active' : ''}" data-board-filter="">` +
-        `<span>全部</span><span class="swarm-filter-cnt">${boardList.length}</span></button>`;
-
-      for (const nm of pillNames) {
-        const w = workerByName.get(nm);
-        const dotCls = nm === 'coordinator'
-          ? 'waiting'
-          : (w ? (w.state === 'working' ? 'working' : (w.state === 'waiting' ? 'waiting' : '')) : '');
-        const matchCnt = boardList.filter((p) => postMatchesBoardFilter(p, nm)).length;
-        pillsHtml +=
-          `<button type="button" class="swarm-filter-pill${currentBoardFilter === nm ? ' active' : ''}" data-board-filter="${escHtml(nm)}">` +
-          `<span class="swarm-filter-dot ${dotCls}"></span>` +
-          `<span>@${escHtml(nm)}</span>` +
-          `<span class="swarm-filter-cnt">${matchCnt}</span>` +
-          `</button>`;
-      }
-      swarmBoardFiltersEl.innerHTML = pillsHtml;
-    }
-
-    // Preserve expanded state of board posts & coordinator `<details>` by seq across live refreshes
-    const expandedSeqs = new Set();
-    swarmBoardMount.querySelectorAll('.swarm-post-card[data-expanded="1"]').forEach((el) => {
-      expandedSeqs.add(Number(el.dataset.seq));
-    });
-    const openCoordSeqs = new Set();
-    swarmBoardMount.querySelectorAll('details.swarm-coord-details[open]').forEach((el) => {
-      openCoordSeqs.add(Number(el.dataset.seq));
-    });
-
-    const filteredPosts = boardList.filter((p) => postMatchesBoardFilter(p, currentBoardFilter));
-    swarmBoardMount.innerHTML = '';
-
-    if (!filteredPosts.length) {
-      swarmBoardMount.innerHTML =
-        `<div style="padding:14px;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--text-muted);font-size:12.8px">暂无匹配的看板消息。</div>`;
       return;
     }
 
-    for (const post of filteredPosts) {
+    let detailsEl = swarmBoardFoldMount.querySelector('details.swarm-quiet-details');
+    if (detailsEl) {
+      swarmBoardDetailsOpen = detailsEl.open;
+    }
+
+    const sig = `${data.sessionId || ''}::${headSeq}::${boardList.length}::${swarmBoardDetailsOpen ? 1 : 0}`;
+    if (swarmBoardRenderSig === sig && detailsEl) {
+      return;
+    }
+    swarmBoardRenderSig = sig;
+
+    if (!detailsEl) {
+      detailsEl = document.createElement('details');
+      detailsEl.className = 'swarm-quiet-details';
+      detailsEl.id = 'swarm-raw-board-details';
+      detailsEl.addEventListener('toggle', () => {
+        swarmBoardDetailsOpen = detailsEl.open;
+        if (detailsEl.open && latestSwarmData) {
+          swarmBoardRenderSig = '';
+          renderFoldedRawBoardSection(latestSwarmData);
+        }
+      });
+      const sumEl = document.createElement('summary');
+      detailsEl.appendChild(sumEl);
+      const feedEl = document.createElement('div');
+      feedEl.className = 'swarm-board-feed';
+      detailsEl.appendChild(feedEl);
+      swarmBoardFoldMount.replaceChildren(detailsEl);
+    }
+
+    detailsEl.open = swarmBoardDetailsOpen;
+    const sumEl = detailsEl.querySelector('summary');
+    if (sumEl) {
+      sumEl.innerHTML =
+        `<span class="swarm-quiet-sum-left"><span class="swarm-quiet-arrow">▸</span>` +
+        `<span>看板原始消息${headSeq > 0 ? ` (#${headSeq})` : ` (${boardList.length})`}</span></span>`;
+    }
+
+    const feedEl = detailsEl.querySelector('.swarm-board-feed');
+    if (!swarmBoardDetailsOpen || !feedEl) return;
+
+    const expandedSeqs = new Set();
+    feedEl.querySelectorAll('.swarm-post-card[data-expanded="1"]').forEach((el) => {
+      expandedSeqs.add(Number(el.dataset.seq));
+    });
+    const openCoordSeqs = new Set();
+    feedEl.querySelectorAll('details.swarm-coord-details[open]').forEach((el) => {
+      openCoordSeqs.add(Number(el.dataset.seq));
+    });
+
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < boardList.length; i++) {
+      const post = boardList[i];
+      if (!post) continue;
       const seqNum = Number(post.seq || 0);
       const text = String(post.text || '');
       const shortTime = String(post.time || '').replace(/^\d{4}-\d{2}-\d{2}\s+/, '');
@@ -5788,9 +5964,7 @@
         const det = document.createElement('details');
         det.className = 'swarm-coord-details';
         det.dataset.seq = String(seqNum);
-        if (openCoordSeqs.has(seqNum) || Boolean(currentBoardFilter && currentBoardFilter !== 'coordinator')) {
-          det.open = true;
-        }
+        if (openCoordSeqs.has(seqNum)) det.open = true;
 
         const info = summarizeCoordBrief(post);
         const sum = document.createElement('summary');
@@ -5811,7 +5985,7 @@
 
         det.appendChild(sum);
         det.appendChild(body);
-        swarmBoardMount.appendChild(det);
+        frag.appendChild(det);
         continue;
       }
 
@@ -5856,19 +6030,213 @@
         };
         card.appendChild(expBtn);
       }
-      swarmBoardMount.appendChild(card);
+      frag.appendChild(card);
+    }
+    feedEl.replaceChildren(frag);
+  }
+
+  function jumpToSwarmBoardSeq(targetSeq) {
+    if (!targetSeq || !latestSwarmData || !swarmBoardFoldMount) return;
+    swarmBoardDetailsOpen = true;
+    swarmBoardRenderSig = '';
+    renderFoldedRawBoardSection(latestSwarmData);
+    const el = swarmBoardFoldMount.querySelector(`[data-seq="${targetSeq}"]`);
+    if (!el) {
+      showToast(`消息 #${targetSeq} 早于当前缓存窗口`);
+      return;
+    }
+    if (el.tagName === 'DETAILS') {
+      el.open = true;
+    } else {
+      const body = el.querySelector('.swarm-post-body');
+      if (body && body.classList.contains('collapsed')) {
+        body.classList.remove('collapsed');
+        el.dataset.expanded = '1';
+        const btn = el.querySelector('.swarm-expand-btn');
+        if (btn) btn.textContent = '收起内容 ▴';
+      }
+    }
+    el.classList.remove('swarm-seq-flash');
+    void el.offsetWidth;
+    el.classList.add('swarm-seq-flash');
+    try {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (_) {
+      el.scrollIntoView();
     }
   }
 
+  function updateSingleSwarmWorkerCard(workerName) {
+    if (!isSwarmDrawerOpen() || !latestSwarmData || !workerName) return;
+    const sid = latestSwarmData.sessionId || currentSessionId || '';
+    if (currentSessionId && sid && sid !== currentSessionId) return;
+    const langMode = getSwarmThoughtLangMode();
+    const layoutMode = getSwarmThoughtLayoutMode();
+    const workers = Array.isArray(latestSwarmData.workers) ? latestSwarmData.workers : [];
+    const w = workers.find((x) => x && x.name === workerName);
+    if (!w) return;
+
+    const primaryState = swarmCardStates.get(`${sid}::${workerName}`);
+    if (primaryState && primaryState.cardEl && primaryState.cardEl.isConnected) {
+      createOrUpdatePrimaryBeeCard(w, sid, latestSwarmData, langMode, layoutMode);
+    }
+    const retiredState = swarmCardStates.get(`${sid}::retired::${workerName}`);
+    if (retiredState && retiredState.bodyWrap && retiredState.bodyWrap.isConnected) {
+      renderWorkerTimelineIntoDom(retiredState, w, sid, latestSwarmData, langMode, layoutMode);
+    }
+  }
+
+  async function fetchWorkerTrajectory(sessionId, workerName, force = false) {
+    if (!workerName) return;
+    const reqSid = sessionId || currentSessionId || '';
+    const cacheKey = `${reqSid}::${workerName}`;
+    const prev = workerTrajectoryCache.get(cacheKey);
+    if (prev && prev.loading) return;
+    if (!force && prev && Date.now() - prev.fetchedAt < 1800) return;
+
+    if (swarmWorkerApiState === 'unsupported') {
+      workerTrajectoryCache.set(cacheKey, { fetchedAt: Date.now(), loading: false, fallbackOnly: true, data: null });
+      updateSingleSwarmWorkerCard(workerName);
+      return;
+    }
+
+    workerTrajectoryCache.set(cacheKey, {
+      fetchedAt: Date.now(),
+      loading: true,
+      data: prev ? prev.data : null,
+    });
+    if (!prev || !prev.data) updateSingleSwarmWorkerCard(workerName);
+
+    try {
+      const qs = `${reqSid ? `sessionId=${encodeURIComponent(reqSid)}&` : ''}name=${encodeURIComponent(workerName)}&limit=25&t=${Date.now()}`;
+      const resp = await fetch(`/api/swarm/worker?${qs}`, { cache: 'no-store' });
+      // Session isolation guard: drop stale response if user switched sessions mid-flight!
+      if (reqSid && currentSessionId && reqSid !== currentSessionId) {
+        workerTrajectoryCache.delete(cacheKey);
+        return;
+      }
+      if (resp.status === 404) {
+        const bodyTxt = await resp.clone().text().catch(() => '');
+        if (bodyTxt.trim() === 'Not Found') {
+          swarmWorkerApiState = 'unsupported';
+        }
+        workerTrajectoryCache.set(cacheKey, {
+          fetchedAt: Date.now(),
+          loading: false,
+          fallbackOnly: true,
+          data: prev ? prev.data : null,
+        });
+        updateSingleSwarmWorkerCard(workerName);
+        return;
+      }
+      if (resp.ok) {
+        const d = await resp.json();
+        if (reqSid && currentSessionId && reqSid !== currentSessionId) return;
+        if (d && d.ok !== false) {
+          swarmWorkerApiState = 'supported';
+          workerTrajectoryCache.set(cacheKey, { fetchedAt: Date.now(), loading: false, data: d });
+          updateSingleSwarmWorkerCard(workerName);
+          return;
+        }
+      }
+      workerTrajectoryCache.set(cacheKey, {
+        fetchedAt: Date.now(),
+        loading: false,
+        fallbackOnly: true,
+        data: prev ? prev.data : null,
+      });
+      updateSingleSwarmWorkerCard(workerName);
+    } catch (_) {
+      workerTrajectoryCache.set(cacheKey, {
+        fetchedAt: Date.now(),
+        loading: false,
+        fallbackOnly: true,
+        data: prev ? prev.data : null,
+      });
+      if (!reqSid || !currentSessionId || reqSid === currentSessionId) {
+        updateSingleSwarmWorkerCard(workerName);
+      }
+    }
+  }
+
+  if (swarmDrawerBodyEl) {
+    swarmDrawerBodyEl.addEventListener('click', (e) => {
+      const target = e.target;
+      if (!target || !target.closest) return;
+
+      // 1. [💬 追问] / [⏹ 叫停] control buttons
+      const ctrlBtn = target.closest('button[data-bee-ctrl]');
+      if (ctrlBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const ctrl = ctrlBtn.getAttribute('data-bee-ctrl');
+        const beeName = ctrlBtn.getAttribute('data-bee-name') || '';
+        if (!beeName || !inputEl) return;
+        closeSwarmDrawer();
+        if (ctrl === 'ask') {
+          const prefill = `请向工蜂 @${beeName} 转达：`;
+          inputEl.value = prefill;
+          composerHeightMode = 'auto';
+          resizeInput();
+          saveDraftState();
+          inputEl.focus();
+          try { inputEl.setSelectionRange(prefill.length, prefill.length); } catch (_) {}
+        } else if (ctrl === 'stop') {
+          const stopPrompt = `请立即停止并回收工蜂 @${beeName}`;
+          inputEl.value = stopPrompt;
+          composerHeightMode = 'auto';
+          resizeInput();
+          saveDraftState();
+          syncSendBtnState();
+          inputEl.focus();
+          try { inputEl.setSelectionRange(stopPrompt.length, stopPrompt.length); } catch (_) {}
+          showToast(`已填入叫停 @${beeName} 指令，点发送即可执行`);
+        }
+        return;
+      }
+
+      // 2. Toggle retired bee chain-of-thought inside `<details>早期已收队工蜂</details>`
+      const retBtn = target.closest('button[data-toggle-retired-bee]');
+      if (retBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const beeName = retBtn.getAttribute('data-toggle-retired-bee') || '';
+        if (!beeName) return;
+        const sid = (latestSwarmData && latestSwarmData.sessionId) || currentSessionId || '';
+        if (expandedRetiredWorkers.has(beeName)) {
+          expandedRetiredWorkers.delete(beeName);
+        } else {
+          expandedRetiredWorkers.add(beeName);
+          fetchWorkerTrajectory(sid, beeName, true);
+        }
+        swarmRetiredRenderSig = '';
+        if (latestSwarmData) renderSwarmDrawerContents(latestSwarmData);
+        return;
+      }
+
+      // 3. Clickable #seq pill jump inside raw board messages
+      const seqPill = target.closest('.swarm-seq-pill[data-target-seq]');
+      if (seqPill) {
+        e.preventDefault();
+        e.stopPropagation();
+        jumpToSwarmBoardSeq(Number(seqPill.getAttribute('data-target-seq') || 0));
+      }
+    });
+  }
+
   function renderSwarmDrawerContents(data) {
-    if (!swarmWorkersMount || !swarmBoardMount) return;
+    if (!swarmWorkersMount) return;
+    if (data && currentSessionId && data.sessionId && data.sessionId !== currentSessionId) {
+      return;
+    }
+
+    syncSwarmThoughtCtrlBars();
     const wsOk = Boolean(ws && ws.readyState === WebSocket.OPEN);
     const acpOk = data ? data.acpAlive !== false : false;
-    const headSeq = (data && data.headSeq) || 0;
 
     if (swarmDrawerTitleEl) {
       const rawTitle = (data && data.title) || '';
-      const cleanTitle = (!rawTitle || rawTitle === 'Swarm 协同任务') ? '小蜜蜂控制台' : rawTitle;
+      const cleanTitle = (!rawTitle || rawTitle === 'Swarm 协同任务') ? '小蜜蜂实时思维链' : rawTitle;
       swarmDrawerTitleEl.textContent = `🐝 ${cleanTitle}`;
     }
     if (swarmConnPillEl) {
@@ -5878,80 +6246,126 @@
     }
 
     if (!data || !data.hasSwarm) {
-      if (swarmLivePillEl) {
-        swarmLivePillEl.className = 'swarm-live-pill idle';
-      }
+      if (swarmLivePillEl) swarmLivePillEl.className = 'swarm-live-pill idle';
       if (swarmLiveLabelEl) swarmLiveLabelEl.textContent = 'Idle';
-      if (swarmSubmetaEl) swarmSubmetaEl.textContent = '';
-      if (swarmTabCountOverviewEl) swarmTabCountOverviewEl.textContent = '';
-      if (swarmTabCountMembersEl) swarmTabCountMembersEl.textContent = '';
-      if (swarmTabCountBoardEl) swarmTabCountBoardEl.textContent = '';
-      if (swarmPlanMount) swarmPlanMount.innerHTML = '';
-      if (swarmCoordMount) swarmCoordMount.innerHTML = '';
-      if (swarmThreadsMount) swarmThreadsMount.innerHTML = '';
-      if (swarmMembersMount) {
-        swarmMembersMount.innerHTML =
-          '<div style="padding:14px;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--text-muted)">当前会话暂无活跃蜂群任务。</div>';
-      }
+      if (swarmActiveStatEl) swarmActiveStatEl.textContent = '暂无蜂群任务';
       swarmWorkersMount.innerHTML =
-        '<div style="padding:14px;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--text-muted)">当前会话暂无活跃蜂群任务。</div>';
-      swarmBoardMount.innerHTML = '';
+        '<div style="padding:14px;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--text-muted);font-size:13px">当前会话暂无活跃小蜜蜂任务。</div>';
+      if (swarmRetiredMount) swarmRetiredMount.textContent = '';
+      if (swarmBoardFoldMount) swarmBoardFoldMount.textContent = '';
+      swarmRetiredRenderSig = '';
+      swarmBoardRenderSig = '';
       return;
     }
 
-    const workers = Array.isArray(data.workers) ? data.workers : [];
-    const boardList = Array.isArray(data.board) ? data.board : [];
-    const workerByName = new Map();
-    for (const w of workers) {
-      if (w && w.name) workerByName.set(w.name, w);
-    }
+    const sid = data.sessionId || currentSessionId || '';
+    const langMode = getSwarmThoughtLangMode();
+    const layoutMode = getSwarmThoughtLayoutMode();
+    const { primaryWorkers, earlyRetiredWorkers, nonInfra } = partitionSwarmWorkers(data);
 
-    const cWorking = workers.filter((w) => w && w.state === 'working' && !isInfraBee(w.name)).length;
-    const cWaiting = workers.filter((w) => w && w.state === 'waiting' && !isInfraBee(w.name)).length;
-    const cRetired = workers.filter((w) => w && w.state === 'killed').length;
+    const cWorking = nonInfra.filter((w) => w.state === 'working').length;
+    const cWaiting = nonInfra.filter((w) => w.state === 'waiting' && !w.donePosted).length;
+    const cRecentDone = primaryWorkers.filter((w) => w.state === 'killed' || w.donePosted).length;
 
     if (swarmLivePillEl) {
       swarmLivePillEl.className = 'swarm-live-pill ' + (cWorking > 0 ? 'working' : '');
     }
     if (swarmLiveLabelEl) {
-      swarmLiveLabelEl.textContent = cWorking > 0 ? 'Live' : 'Ready';
+      swarmLiveLabelEl.textContent = cWorking > 0 ? 'Live' : 'Done';
     }
-    if (swarmSubmetaEl) {
-      swarmSubmetaEl.textContent =
-        `${cWorking} 运行中 · ${cWaiting} 待命 · ${cRetired} 已收队 · 看板 #${headSeq}`;
-    }
-    if (swarmTabCountOverviewEl) {
-      swarmTabCountOverviewEl.textContent = cWorking > 0 ? `${cWorking} 活跃` : '';
-    }
-    if (swarmTabCountMembersEl) {
-      swarmTabCountMembersEl.textContent = String(workers.length + 1);
-    }
-    if (swarmTabCountBoardEl) {
-      swarmTabCountBoardEl.textContent = String(headSeq || boardList.length || '');
+    if (swarmActiveStatEl) {
+      if (cWorking > 0) {
+        const parts = [`${cWorking} 只运行中`];
+        if (cWaiting > 0) parts.push(`${cWaiting} 待命`);
+        if (cRecentDone > 0) parts.push(`${cRecentDone} 已完成`);
+        swarmActiveStatEl.textContent = parts.join(' · ');
+      } else if (cWaiting > 0) {
+        const parts = [`${cWaiting} 只待命中`];
+        if (cRecentDone > 0) parts.push(`${cRecentDone} 已完成`);
+        swarmActiveStatEl.textContent = parts.join(' · ');
+      } else {
+        swarmActiveStatEl.textContent = `本轮已完成 (${primaryWorkers.length})`;
+      }
     }
 
-    setSwarmTab(currentSwarmTab);
-    renderSwarmOverviewTab(data, workerByName);
-    renderSwarmMembersTab(data);
-    renderSwarmBoardTab(data);
+    // Reconcile primary bee cards in-place (preserving scroll position & DOM identity!)
+    if (primaryWorkers.length > 0) {
+      const placeholder = swarmWorkersMount.querySelector(':scope > div:not(.swarm-bee-card)');
+      if (placeholder) placeholder.remove();
+      const desiredCards = primaryWorkers.map((w) =>
+        createOrUpdatePrimaryBeeCard(w, sid, data, langMode, layoutMode)
+      );
+      syncContainerChildren(swarmWorkersMount, desiredCards);
+    } else {
+      swarmWorkersMount.innerHTML =
+        '<div style="padding:12px;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--text-muted);font-size:12.8px">暂无当前轮工蜂记录。</div>';
+    }
+
+    renderEarlyRetiredSection(earlyRetiredWorkers, sid, data, langMode, layoutMode);
+    renderFoldedRawBoardSection(data);
   }
 
-  function openSwarmDrawer(initialTab) {
-    if (!swarmDrawerBackdrop) return;
-    if (initialTab === 'overview' || initialTab === 'members' || initialTab === 'board') {
-      currentSwarmTab = initialTab;
+  async function runSwarmDrawerPollTick(initialOpen = false) {
+    if (!isSwarmDrawerOpen() || document.visibilityState === 'hidden') return;
+    const reqSid = currentSessionId || '';
+    await pollSwarmTelemetry();
+    if (!isSwarmDrawerOpen() || (reqSid && currentSessionId && reqSid !== currentSessionId)) return;
+    if (!latestSwarmData || !latestSwarmData.hasSwarm) return;
+
+    const effSid = latestSwarmData.sessionId || reqSid;
+    if (currentSessionId && effSid && effSid !== currentSessionId) return;
+
+    const { primaryWorkers } = partitionSwarmWorkers(latestSwarmData);
+    const fetches = [];
+    for (let i = 0; i < primaryWorkers.length; i++) {
+      const w = primaryWorkers[i];
+      const cKey = `${effSid}::${w.name}`;
+      const cached = workerTrajectoryCache.get(cKey);
+      if (initialOpen || w.state === 'working' || !cached || !cached.data) {
+        fetches.push(fetchWorkerTrajectory(effSid, w.name, initialOpen));
+      }
     }
+    if (fetches.length > 0) {
+      await Promise.all(fetches);
+    }
+  }
+
+  function startSwarmDrawerLiveLoop() {
+    clearTimeout(swarmDrawerLiveTimer);
+    const stepLoop = async () => {
+      swarmDrawerLiveTimer = 0;
+      if (!isSwarmDrawerOpen()) return;
+      await runSwarmDrawerPollTick(false);
+      if (isSwarmDrawerOpen()) {
+        swarmDrawerLiveTimer = setTimeout(stepLoop, 2500);
+      }
+    };
+    swarmDrawerLiveTimer = setTimeout(stepLoop, 2500);
+  }
+
+  function stopSwarmDrawerLiveLoop() {
+    if (swarmDrawerLiveTimer) {
+      clearTimeout(swarmDrawerLiveTimer);
+      swarmDrawerLiveTimer = 0;
+    }
+  }
+
+  function openSwarmDrawer() {
+    if (!swarmDrawerBackdrop) return;
     swarmDrawerBackdrop.classList.add('open');
-    setSwarmTab(currentSwarmTab);
+    syncSwarmThoughtCtrlBars();
     renderSwarmDrawerContents(latestSwarmData);
-    pollSwarmTelemetry();
+    runSwarmDrawerPollTick(true);
+    startSwarmDrawerLiveLoop();
   }
 
   function closeSwarmDrawer() {
+    stopSwarmDrawerLiveLoop();
     if (!swarmDrawerBackdrop) return;
     swarmDrawerBackdrop.classList.remove('open');
   }
   window.openSwarmDrawer = openSwarmDrawer;
+  window.closeSwarmDrawer = closeSwarmDrawer;
 
   if (swarmHudEl) swarmHudEl.onclick = () => openSwarmDrawer();
   if (swarmCloseBtn) swarmCloseBtn.onclick = closeSwarmDrawer;
@@ -5961,25 +6375,28 @@
     };
   }
 
-  let apiSwarmSupported = null; // null = unknown, true = server has /api/swarm(_plus) + WS push, false = sidecar JSON
+  let apiSwarmSupported = null;
   let swarmPollInFlight = false;
 
   async function pollSwarmTelemetry() {
     if (document.visibilityState === 'hidden' || swarmPollInFlight) return;
+    const reqSid = currentSessionId || '';
     swarmPollInFlight = true;
     try {
-      const q = currentSessionId ? `sessionId=${encodeURIComponent(currentSessionId)}&` : '';
+      const q = reqSid ? `sessionId=${encodeURIComponent(reqSid)}&` : '';
 
-      // 1. Prefer `/api/swarm_plus` via `resolveLocalFileApi` (8765 -> automatic 8766 fallback) for live `lastToolSummary` & `stalledWarn`!
+      // 1. Prefer `/api/swarm_plus` via `resolveLocalFileApi` (8765 -> automatic 8766 fallback)
       if (typeof resolveLocalFileApi === 'function') {
         try {
           const tPlus = performance.now();
           const rPlus = await resolveLocalFileApi(`/api/swarm_plus?${q}t=${Date.now()}`, { cache: 'no-store' });
+          if (reqSid !== (currentSessionId || '')) return;
           if (rPlus && rPlus.ok) {
             apiSwarmSupported = true;
             lastRttMs = Math.max(1, Math.round(performance.now() - tPlus));
             syncLinkHealthUi();
             const dPlus = await rPlus.json();
+            if (reqSid !== (currentSessionId || '')) return;
             if (dPlus && typeof dPlus === 'object') {
               dPlus._fromPlus = true;
               applySwarmTelemetry(dPlus);
@@ -5994,11 +6411,13 @@
       if (apiSwarmSupported !== false) {
         try {
           const r = await fetch(`/api/swarm?${q}t=${Date.now()}`, { cache: 'no-store' });
+          if (reqSid !== (currentSessionId || '')) return;
           if (r.ok) {
             apiSwarmSupported = true;
             lastRttMs = Math.max(1, Math.round(performance.now() - t0));
             syncLinkHealthUi();
             const d = await r.json();
+            if (reqSid !== (currentSessionId || '')) return;
             applySwarmTelemetry(d);
             return;
           }
@@ -6010,10 +6429,12 @@
       try {
         const t1 = performance.now();
         const r2 = await fetch(`/apps/swarm_live.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (reqSid !== (currentSessionId || '')) return;
         if (r2.ok) {
           lastRttMs = Math.max(1, Math.round(performance.now() - t1));
           syncLinkHealthUi();
           const d2 = await r2.json();
+          if (reqSid !== (currentSessionId || '')) return;
           applySwarmTelemetry(d2);
         }
       } catch (_) {}
@@ -7368,6 +7789,7 @@
     currentSessionId = st.sessionId || '';
     const isCrossSessionSwitch = Boolean(prevSessionId && currentSessionId && prevSessionId !== currentSessionId);
     if (isCrossSessionSwitch) {
+      resetSwarmDrawerForSessionSwitch();
       clearTimeout(queuedDispatchTimer);
       queuedDispatchTimer = 0;
       if (queuedNextPrompt) {
@@ -8295,6 +8717,10 @@
     syncVisualViewport();
     pollSwarmTelemetry();
     scheduleNextSwarmPoll();
+    if (isSwarmDrawerOpen()) {
+      runSwarmDrawerPollTick(false);
+      startSwarmDrawerLiveLoop();
+    }
     if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
       connect(true);
       return;
@@ -10672,7 +11098,7 @@
   function renderSystemFooter(info) {
     if (!sysVerTextEl) return;
     if (!info || !info.ok) {
-      sysVerTextEl.textContent = 'Studio v45 · 需重启激活新后端';
+      sysVerTextEl.textContent = 'Studio v46 · 需重启激活新后端';
       if (sysStatusBadgeEl) {
         sysStatusBadgeEl.style.display = 'inline-flex';
         sysStatusBadgeEl.className = 'sys-status-badge stale';
@@ -10682,7 +11108,9 @@
       return;
     }
     latestSystemInfo = info;
-    const studioV = info.studioVersion || 'v45';
+    const rawStudioV = String(info.studioVersion || '');
+    const verNum = Number(rawStudioV.replace(/\D/g, '')) || 0;
+    const studioV = verNum >= 46 ? rawStudioV : 'v46';
     const agyV = info.bootAgyVersion || info.diskAgyVersion || '?';
     sysVerTextEl.textContent = `Studio ${studioV} · agy ${agyV}`;
 
@@ -10882,7 +11310,7 @@
   if (evolveChip) {
     evolveChip.onclick = () => {
       closeSheet();
-      inputEl.value = '请帮我升级 static/ 下的前端界面，或在 static/apps/ 新增一个本地工具页：';
+      inputEl.value = '请帮我升级 ./static/ 下的前端界面，或在 ./static/apps/ 新增一个本地工具页：';
       resizeInput();
       saveDraftState();
       inputEl.focus();
@@ -10980,12 +11408,25 @@
     window.__agyApplyAvailableCommands = applyAvailableCommands;
     Object.defineProperty(window, '__agyV45', {
       get: () => ({
-        version: 45,
-        swarmTab: currentSwarmTab,
-        boardFilter: currentBoardFilter,
-        expandedWorkers: [...expandedWorkerNames],
+        version: 46,
         thoughtLayoutMode: getPreferredThoughtLayoutMode(),
         thoughtLangMode: getPreferredThoughtLangMode(),
+        swarmLayoutMode: getSwarmThoughtLayoutMode(),
+        swarmLangMode: getSwarmThoughtLangMode(),
+        formatModel: formatOfficialModelBadge,
+      }),
+      configurable: true,
+    });
+    Object.defineProperty(window, '__agyV46', {
+      get: () => ({
+        version: 46,
+        drawerOpen: isSwarmDrawerOpen(),
+        swarmLayoutMode: getSwarmThoughtLayoutMode(),
+        swarmLangMode: getSwarmThoughtLangMode(),
+        thoughtLayoutMode: getPreferredThoughtLayoutMode(),
+        thoughtLangMode: getPreferredThoughtLangMode(),
+        mountedWorkerCards: swarmWorkersMount ? swarmWorkersMount.querySelectorAll('.swarm-bee-card').length : 0,
+        cachedParagraphs: thoughtTransMemCache.size,
         formatModel: formatOfficialModelBadge,
       }),
       configurable: true,
