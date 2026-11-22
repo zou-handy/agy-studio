@@ -32,7 +32,12 @@ from urllib.parse import parse_qs, urlparse
 BASE_DIR_EARLY = Path(__file__).resolve().parent
 if str(BASE_DIR_EARLY) not in sys.path:
     sys.path.insert(0, str(BASE_DIR_EARLY))
-from swarm_telemetry import build_swarm_telemetry, swarm_dir_signature  # noqa: E402
+from swarm_telemetry import (  # noqa: E402
+    build_swarm_telemetry,
+    format_tool_call_summary,
+    get_worker_trajectory,
+    swarm_dir_signature,
+)
 from file_bridge import handle_local_file_routes  # noqa: E402
 from search_index import search_sessions, sync_search_index  # noqa: E402
 from translate_sidecar import ensure_translate_sidecar_daemon, handle_translate_payload  # noqa: E402
@@ -40,8 +45,8 @@ from translate_sidecar import ensure_translate_sidecar_daemon, handle_translate_
 HOST = os.environ.get("ACP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ACP_PORT", "8765"))
 LAN_KEY = os.environ.get("ACP_LAN_KEY", "").strip()
-AGY_BIN = os.environ.get("AGY_BIN") or shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
-AGY_DATA_DIR = Path(os.environ.get("AGY_DATA_DIR", str(Path.home() / ".gemini" / "antigravity-cli")))
+AGY_BIN = os.environ.get("ACP_AGY_BIN") or os.environ.get("AGY_BIN") or shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
+AGY_DATA_DIR = Path(os.environ.get("ACP_AGY_DATA_DIR") or os.environ.get("AGY_DATA_DIR") or str(Path.home() / ".gemini" / "antigravity-cli"))
 SUMMARIES_DB = AGY_DATA_DIR / "conversation_summaries.db"
 BRAIN_DIR = AGY_DATA_DIR / "brain"
 
@@ -50,7 +55,8 @@ WORKSPACE_CWD = os.environ.get("AGY_WORKSPACE_CWD", str(Path.home()))
 STATIC_DIR = BASE_DIR / "static"
 APPS_DIR = STATIC_DIR / "apps"
 APPS_REGISTRY = APPS_DIR / "registry.json"
-STATE_DIR = BASE_DIR / "state"
+STATE_DIR = Path(os.environ.get("ACP_STATE_DIR", str(BASE_DIR / "state")))
+_IS_DEFAULT_STATE_DIR = STATE_DIR.resolve() == (BASE_DIR / "state").resolve()
 HISTORY_FILE = STATE_DIR / "sessions_history.json"
 LKG_DIR = STATE_DIR / "lkg_backup"
 LKG_STATIC_DIR = LKG_DIR / "static"
@@ -66,7 +72,7 @@ BUILTIN_APP_IDS = {"edge-tabs", "canvas-lab"}
 RETIRED_APP_IDS = {"swarm-monitor", "arsenal-launchpad"}
 DYNAMIC_SNAP_NAMES = {"swarm_live.json", "edge_tabs_snapshot.json"}
 
-STUDIO_UI_VERSION = "v34"
+STUDIO_UI_VERSION = "v45"
 BACKEND_WATCH_FILES = (
     BASE_DIR / "server.py",
     BASE_DIR / "file_bridge.py",
@@ -694,6 +700,31 @@ def is_cascade_running(sid: str) -> bool:
     return False
 
 
+_RAW_HYDRATE_TOOL_NAMES = {
+    "run_command",
+    "read_file",
+    "edit_file",
+    "write_file",
+    "read_board",
+    "post_message",
+    "swarm_wait",
+    "swarm",
+    "search_web",
+    "schedule",
+    "manage_task",
+    "grep_search",
+    "find_by_name",
+    "code_search",
+    "list_dir",
+}
+
+
+def _normalize_user_anchor_key(text: str) -> str:
+    s = str(text or "").split("\n\n[A2UI 1.0 Render Hint:")[0].strip()
+    s = re.sub(r"^(?:\[附件:[^\]]+\]\(file://[^)]+\)\s*)+", "", s).strip()
+    return " ".join(s.split())[:140]
+
+
 def hydrate_turns_from_transcript(sid: str):
     """Hydrate conversation turns from Antigravity brain transcript.jsonl if local history is empty."""
     tpath = BRAIN_DIR / sid / ".system_generated" / "logs" / "transcript.jsonl"
@@ -723,7 +754,7 @@ def hydrate_turns_from_transcript(sid: str):
                         "ts": str(step.get("created_at") or "")[11:19],
                     })
                 elif stype == "PLANNER_RESPONSE":
-                    thought = str(step.get("thinking") or "")
+                    thought = str(step.get("thinking") or "").strip()
                     content = str(step.get("content") or "")
                     tcalls = step.get("tool_calls") or []
                     if not turns or turns[-1]["role"] != "assistant":
@@ -732,25 +763,329 @@ def hydrate_turns_from_transcript(sid: str):
                             "thought": "",
                             "text": "",
                             "tools": [],
+                            "timeline": [],
                             "done": True,
                             "ts": str(step.get("created_at") or "")[11:19],
                         })
                     aturn = turns[-1]
+                    tl = aturn.setdefault("timeline", [])
                     if thought:
-                        aturn["thought"] = (aturn["thought"] + "\n" + thought).strip()
-                    if content:
-                        aturn["text"] = (aturn["text"] + ("\n\n" if aturn["text"] else "") + content).strip()
-                    for idx, tc in enumerate(tcalls):
+                        aturn["thought"] = (aturn["thought"] + "\n\n" + thought).strip() if aturn["thought"] else thought
+                        if tl and tl[-1].get("kind") == "thought":
+                            tl[-1]["text"] = (tl[-1]["text"] + "\n\n" + thought).strip()
+                        else:
+                            tl.append({"kind": "thought", "text": thought})
+                    for tc in tcalls:
                         if isinstance(tc, dict):
-                            tname = tc.get("name") or "tool"
+                            tname = str(tc.get("name") or "tool").strip()
+                            tc_id = str(tc.get("id") or "").strip() or f"hist-{len(aturn['tools'])}"
+                            if any(existing_t.get("id") == tc_id for existing_t in aturn["tools"]):
+                                tc_id = f"hist-{len(aturn['tools'])}"
+                            rich_title = format_tool_call_summary(tc) or tname
                             aturn["tools"].append({
-                                "id": tc.get("id") or f"hist-{len(aturn['tools']) + idx}",
-                                "title": tname,
+                                "id": tc_id,
+                                "title": rich_title,
                                 "status": "completed",
                             })
+                            tl.append({"kind": "tool", "id": tc_id})
+                    if content:
+                        aturn["text"] = (aturn["text"] + ("\n\n" if aturn["text"] else "") + content).strip()
     except Exception as e:
         print(f"[warn] hydrate_turns_from_transcript({sid}): {e}", flush=True)
     return turns
+
+
+def _needs_timeline_backfill(rec: dict) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    for t in (rec.get("turns") or []):
+        if not isinstance(t, dict) or t.get("role") != "assistant" or t.get("done") is False:
+            continue
+        tools = t.get("tools") or []
+        if len(tools) > 1:
+            ids = [str(x.get("id") or "") for x in tools if isinstance(x, dict)]
+            if len(ids) != len(set(ids)):
+                return True
+        if (t.get("thought") or "").strip() and tools and not t.get("timeline"):
+            return True
+    return False
+
+
+def _build_interleaved_timeline_for_turn(aturn: dict, matched_steps: list) -> list:
+    """
+    Build `turn["timeline"]` (`[{kind:'thought', text}, {kind:'tool', id}]`) for one completed assistant turn
+    by aligning `matched_steps` (`[(step_thinking, step_tcalls), ...]`) against `aturn["thought"]` and `aturn["tools"]`.
+    Slices `aturn["thought"]` by exact step prefix offsets so >4KB thoughts remain 100% lossless!
+    """
+    full_thought = str(aturn.get("thought") or "")
+    tools = [t for t in (aturn.get("tools") or []) if isinstance(t, dict)]
+    if not full_thought.strip() and not tools:
+        return []
+    if not full_thought.strip():
+        return [{"kind": "tool", "id": t["id"]} for t in tools if t.get("id")]
+    if not tools:
+        return [{"kind": "thought", "text": full_thought}]
+
+    if not matched_steps:
+        return [{"kind": "thought", "text": full_thought}] + [
+            {"kind": "tool", "id": t["id"]} for t in tools if t.get("id")
+        ]
+
+    # Locate monotonic start offsets of each non-empty `step_thinking` inside `full_thought`
+    step_anchors = []  # [(step_idx, start_offset_or_None)]
+    search_pos = 0
+    for s_idx, (s_th, _) in enumerate(matched_steps):
+        s_clean = s_th.strip()
+        if not s_clean:
+            step_anchors.append((s_idx, None))
+            continue
+        found = -1
+        for plen in (96, 56, 28):
+            probe = s_clean[:plen]
+            if not probe:
+                continue
+            idx = full_thought.find(probe, search_pos)
+            if idx >= 0:
+                found = idx
+                break
+        if found >= 0:
+            step_anchors.append((s_idx, found))
+            search_pos = found + min(len(s_clean), 24)
+        else:
+            step_anchors.append((s_idx, None))
+
+    # Compute lossless slices of `full_thought` per step that had a matched anchor
+    anchored_indices = [(si, off) for si, off in step_anchors if off is not None]
+    thought_by_step = {}
+    if anchored_indices:
+        for k, (si, off) in enumerate(anchored_indices):
+            start = 0 if k == 0 else off
+            end = anchored_indices[k + 1][1] if (k + 1) < len(anchored_indices) else len(full_thought)
+            seg = full_thought[start:end].strip()
+            if seg:
+                thought_by_step[si] = seg
+    else:
+        thought_by_step[0] = full_thought
+
+    # Upgrade bare `hist-*` tool titles when step tool_calls align (exact or ordered subsequence)
+    flat_tcs = [tc for _, tcs in matched_steps for tc in tcs]
+    if len(flat_tcs) == len(tools):
+        for t_obj, tc in zip(tools, flat_tcs):
+            tid = str(t_obj.get("id") or "")
+            ttitle = str(t_obj.get("title") or "").strip()
+            if tid.startswith("hist-") and ttitle in _RAW_HYDRATE_TOOL_NAMES:
+                rich = format_tool_call_summary(tc)
+                if rich:
+                    t_obj["title"] = rich
+    elif flat_tcs:
+        tc_pos = 0
+        for t_obj in tools:
+            tid = str(t_obj.get("id") or "")
+            ttitle = str(t_obj.get("title") or "").strip()
+            if tid.startswith("hist-") and ttitle in _RAW_HYDRATE_TOOL_NAMES:
+                while tc_pos < len(flat_tcs) and str(flat_tcs[tc_pos].get("name") or "").strip() != ttitle:
+                    tc_pos += 1
+                if tc_pos < len(flat_tcs):
+                    rich = format_tool_call_summary(flat_tcs[tc_pos])
+                    if rich:
+                        t_obj["title"] = rich
+                    tc_pos += 1
+
+    timeline = []
+    tool_cursor = 0
+    n_tools = len(tools)
+
+    def _push_thought(txt: str):
+        if not txt:
+            return
+        if timeline and timeline[-1].get("kind") == "thought":
+            timeline[-1]["text"] = (timeline[-1]["text"] + "\n\n" + txt).strip()
+        else:
+            timeline.append({"kind": "thought", "text": txt})
+
+    for s_idx, (_, s_tcs) in enumerate(matched_steps):
+        if s_idx in thought_by_step:
+            _push_thought(thought_by_step[s_idx])
+        k_cnt = len(s_tcs)
+        for _ in range(k_cnt):
+            if tool_cursor < n_tools:
+                tid = tools[tool_cursor].get("id")
+                if tid:
+                    timeline.append({"kind": "tool", "id": tid})
+                tool_cursor += 1
+
+    # Append any remaining tools in `aturn["tools"]` if step slice had fewer tool_calls
+    while tool_cursor < n_tools:
+        tid = tools[tool_cursor].get("id")
+        if tid:
+            timeline.append({"kind": "tool", "id": tid})
+        tool_cursor += 1
+
+    if not any(item.get("kind") == "thought" for item in timeline) and full_thought.strip():
+        timeline.insert(0, {"kind": "thought", "text": full_thought})
+    return timeline
+
+
+def _backfill_turn_timelines(sid: str, rec: dict) -> bool:
+    """
+    Lazily backfill interleaved `turn["timeline"]` (and fix any legacy duplicate `hist-*` tool IDs)
+    for completed assistant turns in `rec` by aligning against `transcript.jsonl`.
+    """
+    if not sid or not _needs_timeline_backfill(rec):
+        return False
+    tpath = BRAIN_DIR / sid / ".system_generated" / "logs" / "transcript.jsonl"
+    if not tpath.is_file():
+        return False
+
+    turns = rec.get("turns") or []
+    changed = False
+
+    # 1. Deduplicate any legacy collided tool IDs (e.g. duplicate `hist-2`) in place
+    for t in turns:
+        if not isinstance(t, dict) or t.get("role") != "assistant":
+            continue
+        tlist = t.get("tools") or []
+        seen_ids = set()
+        for idx, tobj in enumerate(tlist):
+            if not isinstance(tobj, dict):
+                continue
+            tid = str(tobj.get("id") or "").strip()
+            if not tid or tid in seen_ids:
+                new_id = f"hist-{idx}"
+                while new_id in seen_ids:
+                    new_id = f"{new_id}-u"
+                tobj["id"] = new_id
+                tid = new_id
+                changed = True
+            seen_ids.add(tid)
+
+    # 2. Parse `transcript.jsonl` into user-anchored step groups: `[(norm_user_key, [(thinking, tcalls), ...]), ...]`
+    groups = []
+    cur_key = ""
+    cur_steps = []
+    try:
+        with tpath.open("r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                s = ln.strip()
+                if not s:
+                    continue
+                try:
+                    st = json.loads(s)
+                except Exception:
+                    continue
+                tp = st.get("type")
+                if tp == "USER_INPUT" and st.get("source") == "USER_EXPLICIT":
+                    raw_c = str(st.get("content") or "")
+                    m = re.search(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", raw_c)
+                    utxt = (m.group(1) if m else raw_c).strip()
+                    if not utxt or utxt.startswith("<SYSTEM_MESSAGE>"):
+                        continue
+                    if cur_key or cur_steps:
+                        groups.append((cur_key, cur_steps))
+                    cur_key = _normalize_user_anchor_key(utxt)
+                    cur_steps = []
+                elif tp == "PLANNER_RESPONSE":
+                    th = str(st.get("thinking") or "")
+                    tcs = [tc for tc in (st.get("tool_calls") or []) if isinstance(tc, dict)]
+                    cur_steps.append((th, tcs))
+        if cur_key or cur_steps:
+            groups.append((cur_key, cur_steps))
+    except Exception as e:
+        print(f"[warn] _backfill_turn_timelines({sid}): {e}", flush=True)
+        return changed
+
+    groups_by_key = {}
+    for g_idx, (ukey, _) in enumerate(groups):
+        if ukey:
+            groups_by_key.setdefault(ukey, []).append(g_idx)
+    used_key_occ = {}
+
+    # 3. Walk `rec["turns"]` grouped by `user` turn and align each needing `assistant` turn
+    i = 0
+    n_turns = len(turns)
+    last_group_idx = -1
+    while i < n_turns:
+        t = turns[i]
+        if not isinstance(t, dict):
+            i += 1
+            continue
+        if t.get("role") == "user":
+            ukey = _normalize_user_anchor_key(t.get("text") or "")
+            cand_list = groups_by_key.get(ukey) or []
+            occ = used_key_occ.get(ukey, 0)
+            chosen_g = None
+            if occ < len(cand_list):
+                chosen_g = cand_list[occ]
+                used_key_occ[ukey] = occ + 1
+            else:
+                # Fallback sequential group if user text was edited/truncated
+                if last_group_idx + 1 < len(groups):
+                    chosen_g = last_group_idx + 1
+            if chosen_g is not None:
+                last_group_idx = chosen_g
+
+            g_steps = groups[chosen_g][1] if (chosen_g is not None and 0 <= chosen_g < len(groups)) else []
+            step_cursor = 0
+            j = i + 1
+            while j < n_turns and isinstance(turns[j], dict) and turns[j].get("role") == "assistant":
+                aturn = turns[j]
+                t_tools = aturn.get("tools") or []
+                t_thought = str(aturn.get("thought") or "")
+                needs_tl = bool(aturn.get("done") is not False and t_thought.strip() and t_tools and not aturn.get("timeline"))
+
+                # Advance/select matching slice of `g_steps` for `aturn`
+                matched_slice = []
+                if g_steps:
+                    # Check if this is a full-group hydrated duplicate turn (starts from g_steps[0] and spans all tools)
+                    total_g_tools = sum(len(x[1]) for x in g_steps)
+                    if step_cursor > 0 and len(t_tools) == total_g_tools and g_steps[0][0].strip() and t_thought.startswith(g_steps[0][0].strip()[:40]):
+                        matched_slice = g_steps[:]
+                    elif step_cursor < len(g_steps):
+                        acc_tools = 0
+                        k = step_cursor
+                        target_tools = len(t_tools)
+                        while k < len(g_steps):
+                            s_th, s_tcs = g_steps[k]
+                            s_probe = s_th.strip()[:48]
+                            # Stop if we already met `target_tools` and next step has new tools or thought not in `t_thought`
+                            if k > step_cursor and acc_tools >= target_tools:
+                                if len(s_tcs) > 0:
+                                    break
+                                if s_probe and s_probe not in t_thought:
+                                    break
+                            matched_slice.append(g_steps[k])
+                            acc_tools += len(s_tcs)
+                            k += 1
+                            if acc_tools >= target_tools and (k >= len(g_steps) or len(g_steps[k][1]) > 0):
+                                # Include trailing final-answer thinking step (0 tools) if its thought is inside `t_thought`
+                                if k < len(g_steps) and len(g_steps[k][1]) == 0:
+                                    nxt_probe = g_steps[k][0].strip()[:48]
+                                    if nxt_probe and nxt_probe in t_thought:
+                                        matched_slice.append(g_steps[k])
+                                        k += 1
+                                break
+                        step_cursor = k
+                    else:
+                        # Fallback: pick any steps in `g_steps` whose thinking prefix appears in `t_thought`
+                        matched_slice = [
+                            st_pair for st_pair in g_steps
+                            if st_pair[0].strip() and st_pair[0].strip()[:48] in t_thought
+                        ]
+
+                if needs_tl:
+                    aturn["timeline"] = _build_interleaved_timeline_for_turn(aturn, matched_slice)
+                    changed = True
+                j += 1
+            i = j
+            continue
+
+        # Orphan assistant turn before first user turn
+        if t.get("role") == "assistant" and t.get("done") is not False and (t.get("thought") or "").strip() and (t.get("tools") or []) and not t.get("timeline"):
+            t["timeline"] = _build_interleaved_timeline_for_turn(t, [])
+            changed = True
+        i += 1
+
+    return changed
 
 
 class ACPBridge:
@@ -768,6 +1103,7 @@ class ACPBridge:
         self.auto_approve = True
         self.pending_permissions = {}
         self.loaded_sids = set()
+        self._activate_locks = {}
         self.session_configs = {}
         self.in_flight_sids = set()
         self.reactive_sids = set()
@@ -777,6 +1113,7 @@ class ACPBridge:
         self._replay_suppress_by_sid = {}
         self._swarm_watch_task = None
         self._last_swarm_sig = None
+        self._last_swarm_sigs = {}
         self._save_lock = asyncio.Lock()
         self._save_dirty = False
         self._save_worker_task = None
@@ -786,6 +1123,10 @@ class ACPBridge:
 
     def is_sid_busy(self, sid: str) -> bool:
         return bool(sid and (sid in self.in_flight_sids or sid in self.reactive_sids))
+
+    @property
+    def any_busy(self) -> bool:
+        return bool(self.in_flight_sids or self.reactive_sids)
 
     @property
     def busy(self) -> bool:
@@ -859,7 +1200,8 @@ class ACPBridge:
                 try:
                     raw = json.dumps(self.sessions_log, ensure_ascii=False, separators=(",", ":"))
                     await asyncio.to_thread(self._write_history_atomic, raw)
-                    await asyncio.to_thread(sync_search_index, self.sessions_log, False)
+                    if _IS_DEFAULT_STATE_DIR:
+                        await asyncio.to_thread(sync_search_index, self.sessions_log, False)
                 except Exception as e:
                     print(f"[warn] async save_history failed: {e}", flush=True)
 
@@ -896,6 +1238,16 @@ class ACPBridge:
             self.static_mtime = new_mtime
         return False
 
+    async def send_to_ws(self, ws, payload: dict) -> bool:
+        if ws is None:
+            return False
+        try:
+            await ws.send_text(json.dumps(payload, ensure_ascii=False))
+            return True
+        except Exception:
+            self.clients.discard(ws)
+            return False
+
     async def broadcast(self, payload):
         raw = json.dumps(payload, ensure_ascii=False)
         dead = []
@@ -909,23 +1261,31 @@ class ACPBridge:
 
     async def _activate_acp_session(self, sid: str):
         """Activate a session inside the running `agy acp` process with zero historical chunk replay."""
+        if not sid:
+            return {}
         if sid in self.loaded_sids:
-            if sid in self.session_configs:
+            if sid in self.session_configs and sid == self.current_session_id:
                 self.config_options = self.session_configs[sid]
             return {}
-        try:
-            res = await self.rpc_call("session/resume", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
-        except Exception:
-            self._loading_sids.add(sid)
+        lock = self._activate_locks.setdefault(sid, asyncio.Lock())
+        async with lock:
+            if sid in self.loaded_sids:
+                if sid in self.session_configs and sid == self.current_session_id:
+                    self.config_options = self.session_configs[sid]
+                return {}
             try:
-                res = await self.rpc_call("session/load", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
-                await asyncio.sleep(0.35)
-            finally:
-                self._replay_suppress_by_sid[sid] = time.monotonic() + 12.0
-                self._loading_sids.discard(sid)
-        self.loaded_sids.add(sid)
-        self._apply_session_meta(res, sid=sid)
-        return res
+                res = await self.rpc_call("session/resume", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
+            except Exception:
+                self._loading_sids.add(sid)
+                try:
+                    res = await self.rpc_call("session/load", {"sessionId": sid, "cwd": WORKSPACE_CWD, "mcpServers": []})
+                    await asyncio.sleep(0.35)
+                finally:
+                    self._replay_suppress_by_sid[sid] = time.monotonic() + 12.0
+                    self._loading_sids.discard(sid)
+            self.loaded_sids.add(sid)
+            self._apply_session_meta(res, sid=sid)
+            return res
 
     async def start(self):
         if self.proc and self.proc.returncode is None:
@@ -982,9 +1342,10 @@ class ACPBridge:
         if "modes" in res:
             self.modes_info = res["modes"]
         if "configOptions" in res:
-            self.config_options = res["configOptions"]
             if sid:
                 self.session_configs[sid] = res["configOptions"]
+            if not sid or sid == self.current_session_id or not self.config_options:
+                self.config_options = res["configOptions"]
 
     async def refresh_sessions(self):
         try:
@@ -1003,23 +1364,32 @@ class ACPBridge:
         while True:
             try:
                 await asyncio.sleep(1.5)
-                if not self.clients or not self.current_session_id:
+                if not self.clients:
                     continue
-                sig = swarm_dir_signature(self.current_session_id)
-                has_swarm = bool(sig and sig[1])
-                if not has_swarm and self._last_swarm_sig == sig:
-                    continue
-                payload = self.current_swarm_payload(self.current_session_id)
-                has_working = payload.get("counts", {}).get("working", 0) > 0
-                if sig != self._last_swarm_sig or has_working:
-                    self._last_swarm_sig = sig
-                    await self.broadcast(payload)
+                watched_sids = {
+                    (ws.session_id or self.current_session_id)
+                    for ws in list(self.clients)
+                    if (ws.session_id or self.current_session_id)
+                }
+                if not watched_sids and self.current_session_id:
+                    watched_sids.add(self.current_session_id)
+                for ws_sid in watched_sids:
+                    sig = swarm_dir_signature(ws_sid)
+                    has_swarm = bool(sig and sig[1])
+                    prev_sig = self._last_swarm_sigs.get(ws_sid)
+                    if not has_swarm and prev_sig == sig:
+                        continue
+                    payload = self.current_swarm_payload(ws_sid)
+                    has_working = payload.get("counts", {}).get("working", 0) > 0
+                    if sig != prev_sig or has_working:
+                        self._last_swarm_sigs[ws_sid] = sig
+                        await self.broadcast(payload)
             except asyncio.CancelledError:
                 return
             except Exception as e:
                 print(f"[warn] swarm_watch_loop: {e}", flush=True)
 
-    async def new_session(self):
+    async def new_session(self, ws=None):
         res = await self.rpc_call("session/new", {"cwd": WORKSPACE_CWD, "mcpServers": []})
         sid = res["sessionId"]
         self.loaded_sids.add(sid)
@@ -1032,9 +1402,18 @@ class ACPBridge:
         except Exception:
             pass
         await self._ensure_neon_ultra_default(sid)
-        self.session_configs[sid] = self.config_options
         await self.refresh_sessions()
-        await self.broadcast(self.get_full_state())
+        if ws is not None:
+            ws.session_id = sid
+            await self.send_to_ws(ws, self.get_full_state(sid))
+            await self.broadcast_sessions_meta(exclude_ws=ws)
+        else:
+            for c in list(self.clients):
+                if not c.session_id:
+                    c.session_id = sid
+                    await self.send_to_ws(c, self.get_full_state(sid))
+                else:
+                    await self.send_to_ws(c, self.get_sessions_meta_payload(c.session_id))
         return sid
 
     async def _ensure_neon_ultra_default(self, sid: str):
@@ -1042,7 +1421,8 @@ class ACPBridge:
         if not sid:
             return
         try:
-            model_cfg = next((c for c in self.config_options if c.get("id") == "model"), None)
+            cfg_list = self.session_configs.get(sid, self.config_options)
+            model_cfg = next((c for c in cfg_list if c.get("id") == "model"), None)
             if model_cfg and model_cfg.get("currentValue") != "gemini-4-neon":
                 if any(o.get("value") == "gemini-4-neon" for o in (model_cfg.get("options") or [])):
                     res = await self.rpc_call(
@@ -1050,8 +1430,8 @@ class ACPBridge:
                         {"sessionId": sid, "configId": "model", "value": "gemini-4-neon"},
                     )
                     if isinstance(res, dict) and "configOptions" in res:
-                        self.config_options = res["configOptions"]
-            eff_cfg = next((c for c in self.config_options if c.get("id") == "thought_level"), None)
+                        cfg_list = res["configOptions"]
+            eff_cfg = next((c for c in cfg_list if c.get("id") == "thought_level"), None)
             if eff_cfg and eff_cfg.get("currentValue") != "xhigh":
                 if any(o.get("value") == "xhigh" for o in (eff_cfg.get("options") or [])):
                     res2 = await self.rpc_call(
@@ -1059,14 +1439,22 @@ class ACPBridge:
                         {"sessionId": sid, "configId": "thought_level", "value": "xhigh"},
                     )
                     if isinstance(res2, dict) and "configOptions" in res2:
-                        self.config_options = res2["configOptions"]
+                        cfg_list = res2["configOptions"]
+            self.session_configs[sid] = cfg_list
+            if sid == self.current_session_id:
+                self.config_options = cfg_list
         except Exception:
             pass
 
-    async def switch_session(self, sid):
+    async def switch_session(self, sid, ws=None):
+        sid = str(sid or "").strip()
+        if not sid:
+            return
         try:
             await self._activate_acp_session(sid)
             self.current_session_id = sid
+            if sid in self.session_configs:
+                self.config_options = self.session_configs[sid]
             fallback_title = next(
                 (s.get("title") for s in self.acp_sessions if s.get("sessionId") == sid and s.get("title")),
                 "历史会话",
@@ -1074,9 +1462,18 @@ class ACPBridge:
             self._ensure_session_record(sid, fallback_title)
             self._reconcile_turns_with_transcript(sid, force=True)
             self._save_history()
-            await self.broadcast(self.get_full_state())
+            if ws is not None:
+                ws.session_id = sid
+                await self.send_to_ws(ws, self.get_full_state(sid))
+                await self.broadcast_sessions_meta(exclude_ws=ws)
+            else:
+                await self.broadcast(self.get_full_state(sid))
         except Exception as e:
-            await self.broadcast({"type": "error", "message": f"切换会话失败: {e}"})
+            err_payload = {"type": "error", "sessionId": sid, "message": f"切换会话失败: {e}"}
+            if ws is not None:
+                await self.send_to_ws(ws, err_payload)
+            else:
+                await self.broadcast(err_payload)
 
     def _reconcile_turns_with_transcript(self, sid: str, force: bool = False):
         if not sid or self.is_sid_busy(sid):
@@ -1086,10 +1483,11 @@ class ACPBridge:
             mt = tpath.stat().st_mtime
         except OSError:
             return
-        if not force and self._transcript_mtimes.get(sid) == mt:
+        rec = self._ensure_session_record(sid)
+        needs_bf = _needs_timeline_backfill(rec)
+        if not force and not needs_bf and self._transcript_mtimes.get(sid) == mt:
             return
         self._transcript_mtimes[sid] = mt
-        rec = self._ensure_session_record(sid)
         cur_turns = rec.get("turns") or []
         hydrated = hydrate_turns_from_transcript(sid)
         if not hydrated:
@@ -1098,11 +1496,12 @@ class ACPBridge:
             rec["turns"] = hydrated
             self._save_history()
             return
+        dirty = False
         cur_users = [t for t in cur_turns if t.get("role") == "user"]
         hyd_users = [t for t in hydrated if t.get("role") == "user"]
         if len(hyd_users) > len(cur_users):
             # Append turns recorded outside WebUI (e.g. Operit terminal TUI or pre-crash flush)
-            last_cur_text = (cur_users[-1].get("text") or "").strip()
+            last_cur_text = (cur_users[-1].get("text") or "").strip() if cur_users else ""
             match_idx = -1
             for i in range(len(hydrated) - 1, -1, -1):
                 if hydrated[i].get("role") == "user" and (hydrated[i].get("text") or "").strip() == last_cur_text:
@@ -1113,14 +1512,19 @@ class ACPBridge:
                 if tail_start < len(hydrated) and hydrated[tail_start].get("role") == "assistant":
                     if cur_turns[-1].get("role") == "assistant" and not (cur_turns[-1].get("text") or "").strip():
                         cur_turns[-1] = hydrated[tail_start]
+                        dirty = True
                     tail_start += 1
                 if tail_start < len(hydrated):
                     cur_turns.extend(hydrated[tail_start:])
                     rec["turns"] = cur_turns
-                    self._save_history()
+                    dirty = True
             else:
                 rec["turns"] = hydrated
-                self._save_history()
+                dirty = True
+        if _backfill_turn_timelines(sid, rec):
+            dirty = True
+        if dirty:
+            self._save_history()
 
     async def rpc_call(self, method, params, timeout=600):
         if not self.proc or self.proc.returncode is not None:
@@ -1216,11 +1620,16 @@ class ACPBridge:
                 })
                 return
 
-            self.pending_permissions[rid] = params
+            perm_params = dict(params) if isinstance(params, dict) else {}
+            perm_sid = str(perm_params.get("sessionId") or self.current_session_id or "").strip()
+            if perm_sid and not perm_params.get("sessionId"):
+                perm_params["sessionId"] = perm_sid
+            self.pending_permissions[rid] = perm_params
             await self.broadcast({
                 "type": "permission_request",
+                "sessionId": perm_sid,
                 "rpcId": rid,
-                "params": params,
+                "params": perm_params,
             })
         else:
             err_msg = {
@@ -1245,7 +1654,9 @@ class ACPBridge:
                 "thought": "",
                 "text": "",
                 "tools": [],
+                "timeline": [],
                 "done": False,
+                "phase": "thinking",
                 "reactive": bool(reactive),
                 "startedAt": time.time(),
                 "elapsedSec": 0,
@@ -1292,6 +1703,7 @@ class ACPBridge:
                 if last_turn and last_turn.get("role") == "assistant":
                     if not last_turn.get("elapsedSec") and last_turn.get("startedAt"):
                         last_turn["elapsedSec"] = max(1, round(time.time() - last_turn["startedAt"]))
+                    last_turn["phase"] = "done"
                     last_turn["done"] = True
                 self.reactive_sids.discard(sid)
                 self._save_history()
@@ -1345,7 +1757,13 @@ class ACPBridge:
             chunk = (upd.get("content") or {}).get("text", "")
             if chunk and not sid_loading:
                 turn = await self._ensure_active_turn_for_stream(sid)
+                turn["phase"] = "thinking"
                 turn["thought"] += chunk
+                tl = turn.setdefault("timeline", [])
+                if tl and isinstance(tl[-1], dict) and tl[-1].get("kind") == "thought":
+                    tl[-1]["text"] = str(tl[-1].get("text") or "") + chunk
+                else:
+                    tl.append({"kind": "thought", "text": chunk})
                 await self.broadcast({"type": "thought_delta", "sessionId": sid, "delta": chunk})
 
         elif utype == "agent_message_chunk":
@@ -1362,8 +1780,9 @@ class ACPBridge:
                     if any(stripped == pt or (len(pt) >= 80 and stripped in pt) for pt in prev_ai_texts):
                         return
                 turn = await self._ensure_active_turn_for_stream(sid)
-                if not turn.get("text") and (turn.get("thought") or turn.get("tools")) and turn.get("startedAt"):
-                    turn["elapsedSec"] = max(1, round(time.time() - turn["startedAt"]))
+                if (turn.get("thought") or turn.get("tools")) and turn.get("startedAt") and turn.get("phase") != "text":
+                    turn["elapsedSec"] = max(turn.get("elapsedSec") or 0, max(1, round(time.time() - turn["startedAt"])))
+                turn["phase"] = "text"
                 turn["text"] += chunk
                 await self.broadcast({"type": "text_delta", "sessionId": sid, "delta": chunk})
 
@@ -1383,6 +1802,10 @@ class ACPBridge:
                     status = existing["status"]
                 else:
                     turn["tools"].append({"id": tc_id, "title": title, "status": status})
+                    tl = turn.setdefault("timeline", [])
+                    tl.append({"kind": "tool", "id": tc_id})
+                has_running = any(t.get("status") not in ("completed", "failed", "error") for t in turn["tools"])
+                turn["phase"] = "tool" if has_running else "thinking"
                 await self.broadcast({
                     "type": "tool_update",
                     "sessionId": sid,
@@ -1396,36 +1819,54 @@ class ACPBridge:
                 self.session_configs[sid] = upd["configOptions"]
                 if sid == self.current_session_id:
                     self.config_options = upd["configOptions"]
-                    await self.broadcast({"type": "config_options", "configOptions": self.config_options})
+                await self.broadcast({
+                    "type": "config_options",
+                    "sessionId": sid,
+                    "configOptions": upd["configOptions"],
+                })
 
         elif utype == "available_commands_update":
             cmds = upd.get("availableCommands")
             self.available_commands = cmds if isinstance(cmds, list) else []
-            if sid == self.current_session_id:
-                await self.broadcast({"type": "available_commands", "commands": self.available_commands})
+            await self.broadcast({
+                "type": "available_commands",
+                "sessionId": sid,
+                "commands": self.available_commands,
+            })
 
-    async def send_prompt(self, text, attachments=None):
+    async def send_prompt(self, text, attachments=None, session_id: str = None, ws=None):
         text = (text or "").strip()
         attachments = attachments if isinstance(attachments, list) else []
         if not text and not attachments:
             return
-        if not self.current_session_id:
-            await self.new_session()
+        sid = (str(session_id or "").strip() or (ws.session_id if ws else "") or self.current_session_id or "").strip()
+        if not sid:
+            sid = await self.new_session(ws=ws)
+        elif ws is not None:
+            ws.session_id = sid
 
-        sid = self.current_session_id
         await self._activate_acp_session(sid)
 
         if sid in self.in_flight_sids:
-            await self.broadcast({"type": "error", "message": "当前会话上一条还在回复中，可点「停止」打断后再发"})
+            err_obj = {"type": "error", "sessionId": sid, "message": "当前会话上一条还在回复中，可点「停止」打断后再发"}
+            if ws is not None:
+                await self.send_to_ws(ws, err_obj)
+            else:
+                await self.broadcast(err_obj)
             return
         if sid in self.reactive_sids and not is_cascade_running(sid):
             self.reactive_sids.discard(sid)
         if sid in self.reactive_sids:
-            await self.broadcast({"type": "error", "message": "当前会话后台唤醒回复正在输出中，可点「停止」或稍候再发"})
+            err_obj = {"type": "error", "sessionId": sid, "message": "当前会话后台唤醒回复正在输出中，可点「停止」或稍候再发"}
+            if ws is not None:
+                await self.send_to_ws(ws, err_obj)
+            else:
+                await self.broadcast(err_obj)
             return
 
         rec = self._ensure_session_record(sid)
         rec["draft"] = ""
+        rec["updatedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
         uploads_dir = STATE_DIR / "uploads"
         prompt_blocks = []
@@ -1479,7 +1920,9 @@ class ACPBridge:
             "thought": "",
             "text": "",
             "tools": [],
+            "timeline": [],
             "done": False,
+            "phase": "thinking",
             "reactive": False,
             "startedAt": time.time(),
             "elapsedSec": 0,
@@ -1514,13 +1957,16 @@ class ACPBridge:
                 stop_reason = (res or {}).get("stopReason", "end_turn")
             except Exception as e:
                 turn = self._current_assistant_turn(sid)
-                turn["text"] += f"\n\n⚠️ 请求异常: `{e}`"
+                err_chunk = f"\n\n⚠️ 请求异常: `{e}`"
+                turn["text"] += err_chunk
+                await self.broadcast({"type": "text_delta", "sessionId": sid, "delta": err_chunk})
                 stop_reason = "error"
             finally:
                 if rec["turns"] and rec["turns"][-1]["role"] == "assistant":
                     aturn = rec["turns"][-1]
                     if not aturn.get("elapsedSec") and (aturn.get("thought") or aturn.get("tools")) and aturn.get("startedAt"):
                         aturn["elapsedSec"] = max(1, round(time.time() - aturn["startedAt"]))
+                    aturn["phase"] = "done"
                     aturn["done"] = True
                 self.in_flight_sids.discard(sid)
                 self._save_history()
@@ -1535,8 +1981,8 @@ class ACPBridge:
 
         asyncio.create_task(_run())
 
-    async def cancel_prompt(self):
-        sid = self.current_session_id
+    async def cancel_prompt(self, session_id: str = None, ws=None):
+        sid = (str(session_id or "").strip() or (ws.session_id if ws else "") or self.current_session_id or "").strip()
         if sid:
             await self.rpc_notify("session/cancel", {"sessionId": sid})
         if sid and sid in self.reactive_sids and sid not in self.in_flight_sids:
@@ -1544,6 +1990,7 @@ class ACPBridge:
             if sid in self.sessions_log:
                 turns = self.sessions_log[sid].get("turns", [])
                 if turns and turns[-1].get("role") == "assistant":
+                    turns[-1]["phase"] = "done"
                     turns[-1]["done"] = True
                 self._save_history()
             await self.broadcast({
@@ -1553,21 +2000,21 @@ class ACPBridge:
                 "uiChanged": False,
             })
 
-    async def set_config(self, config_id, value):
-        sid = self.current_session_id
+    async def set_config(self, config_id, value, session_id: str = None, ws=None):
+        sid = (str(session_id or "").strip() or (ws.session_id if ws else "") or self.current_session_id or "").strip()
         if not sid:
             return
         try:
             await self._activate_acp_session(sid)
+            cfg_list = self.session_configs.get(sid, self.config_options)
             res = await self.rpc_call(
                 "session/set_config_option",
                 {"sessionId": sid, "configId": config_id, "value": value},
             )
             if isinstance(res, dict) and "configOptions" in res:
-                self.config_options = res["configOptions"]
-                self.session_configs[sid] = res["configOptions"]
+                cfg_list = res["configOptions"]
             if config_id == "model" and value == "gemini-4-neon":
-                eff_cfg = next((c for c in self.config_options if c.get("id") == "thought_level"), None)
+                eff_cfg = next((c for c in cfg_list if c.get("id") == "thought_level"), None)
                 if eff_cfg and eff_cfg.get("currentValue") != "xhigh":
                     if any(o.get("value") == "xhigh" for o in (eff_cfg.get("options") or [])):
                         res2 = await self.rpc_call(
@@ -1575,17 +2022,31 @@ class ACPBridge:
                             {"sessionId": sid, "configId": "thought_level", "value": "xhigh"},
                         )
                         if isinstance(res2, dict) and "configOptions" in res2:
-                            self.config_options = res2["configOptions"]
-                            self.session_configs[sid] = res2["configOptions"]
-            await self.broadcast(self.get_full_state())
+                            cfg_list = res2["configOptions"]
+            self.session_configs[sid] = cfg_list
+            if sid == self.current_session_id:
+                self.config_options = cfg_list
+            await self.broadcast({
+                "type": "config_options",
+                "sessionId": sid,
+                "configOptions": cfg_list,
+            })
         except Exception as e:
-            await self.broadcast({"type": "error", "message": f"设置项更新失败: {e}"})
+            err_obj = {"type": "error", "sessionId": sid, "message": f"设置项更新失败: {e}"}
+            if ws is not None:
+                await self.send_to_ws(ws, err_obj)
+            else:
+                await self.broadcast(err_obj)
 
-    def get_full_state(self):
-        sid = self.current_session_id
-        if sid and not self.is_sid_busy(sid):
-            self._reconcile_turns_with_transcript(sid)
-        rec = self.sessions_log.get(sid, {"sessionId": sid, "title": "新对话", "turns": []})
+    def build_merged_sessions(self, active_sid: str = None):
+        sid = active_sid or self.current_session_id
+        active_ws_sids = {
+            (c.session_id or "")
+            for c in list(self.clients)
+            if getattr(c, "session_id", None)
+        }
+        if sid:
+            active_ws_sids.add(sid)
 
         root_rows, excluded_sids = query_root_summaries(limit=35)
         root_by_id = {r["sessionId"]: r for r in (root_rows or [])}
@@ -1594,7 +2055,7 @@ class ACPBridge:
         seen = set()
 
         for k, v in reversed(list(self.sessions_log.items())):
-            if k != sid:
+            if k not in active_ws_sids:
                 if k in excluded_sids:
                     continue
                 t_cand = (v.get("title") or "").strip()
@@ -1610,7 +2071,7 @@ class ACPBridge:
                 title = db_info["title"]
             else:
                 title = local_title or "新对话"
-            if k != sid and title in PROBE_TITLES_NOISE:
+            if k not in active_ws_sids and title in PROBE_TITLES_NOISE:
                 continue
             merged_sessions.append({
                 "sessionId": k,
@@ -1649,20 +2110,48 @@ class ACPBridge:
                     })
 
         merged_sessions.sort(key=lambda item: 0 if item.get("pinned") else 1)
+        return merged_sessions[:30]
+
+    def get_sessions_meta_payload(self, active_sid: str = None, extra: dict = None) -> dict:
+        out = {
+            "type": "sessions_meta",
+            "sessions": self.build_merged_sessions(active_sid),
+            "busySessionIds": list(self.in_flight_sids | self.reactive_sids),
+        }
+        if extra:
+            out.update(extra)
+        return out
+
+    async def broadcast_sessions_meta(self, exclude_ws=None, extra: dict = None):
+        for c in list(self.clients):
+            if exclude_ws is not None and c is exclude_ws:
+                continue
+            await self.send_to_ws(c, self.get_sessions_meta_payload(c.session_id, extra=extra))
+
+    def get_full_state(self, target_sid: str = None):
+        sid = (str(target_sid or "").strip() or self.current_session_id or "")
+        if sid and not self.is_sid_busy(sid):
+            self._reconcile_turns_with_transcript(sid)
+        rec = self.sessions_log.get(sid, {"sessionId": sid, "title": "新对话", "turns": []})
+        merged_sessions = self.build_merged_sessions(sid)
+        cfg_opts = self.session_configs.get(sid, self.config_options)
+        scoped_perms = [
+            {"rpcId": k, "params": v}
+            for k, v in self.pending_permissions.items()
+            if not isinstance(v, dict) or not v.get("sessionId") or v.get("sessionId") == sid
+        ]
 
         return {
             "type": "sync_state",
             "sessionId": sid,
             "session": rec,
-            "busy": self.is_sid_busy(sid or ""),
+            "busy": self.is_sid_busy(sid),
             "busySessionIds": list(self.in_flight_sids | self.reactive_sids),
             "autoApprove": self.auto_approve,
-            "configOptions": self.config_options,
+            "configOptions": cfg_opts,
             "availableCommands": self.available_commands,
-            "sessions": merged_sessions[:30],
-            "pendingPermissions": [
-                {"rpcId": k, "params": v} for k, v in self.pending_permissions.items()
-            ],
+            "sessions": merged_sessions,
+            "pendingPermissions": scoped_perms,
             "hasLkgBackup": LKG_STATIC_DIR.is_dir() or INDEX_LKG.exists(),
             "swarm": self.current_swarm_payload(sid),
         }
@@ -1671,10 +2160,11 @@ class ACPBridge:
 class WSConnection:
     MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, session_id: str = None):
         self.reader = reader
         self.writer = writer
         self.closed = False
+        self.session_id = session_id
 
     async def send_text(self, text: str):
         if self.closed:
@@ -1776,6 +2266,8 @@ _last_recents_hide_ts = 0.0
 
 
 def _maybe_hide_operit_recents() -> None:
+    if not _IS_DEFAULT_STATE_DIR:
+        return
     global _last_recents_hide_ts
     now = time.monotonic()
     if now - _last_recents_hide_ts < 60.0:
@@ -1796,7 +2288,7 @@ def _maybe_hide_operit_recents() -> None:
                 pass
 
 
-async def handle_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, key: str):
+async def handle_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, key: str, requested_sid: str = ""):
     _maybe_hide_operit_recents()
     accept = base64.b64encode(
         hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
@@ -1814,7 +2306,17 @@ async def handle_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
     bridge.clients.add(ws)
     try:
         await bridge.start()
-        await ws.send_text(json.dumps(bridge.get_full_state(), ensure_ascii=False))
+        req_sid = str(requested_sid or "").strip()
+        if req_sid and (req_sid in bridge.sessions_log or any(s.get("sessionId") == req_sid for s in bridge.acp_sessions)):
+            try:
+                await bridge._activate_acp_session(req_sid)
+                bridge._ensure_session_record(req_sid, "历史会话")
+                ws.session_id = req_sid
+            except Exception:
+                ws.session_id = bridge.current_session_id
+        else:
+            ws.session_id = bridge.current_session_id
+        await ws.send_text(json.dumps(bridge.get_full_state(ws.session_id), ensure_ascii=False))
         while True:
             opcode, payload = await ws.recv_frame()
             if opcode == 0x8:
@@ -1829,13 +2331,26 @@ async def handle_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
                 if act == "ping":
                     await ws.send_text(json.dumps({"type": "pong", "ts": msg.get("ts", 0)}))
                 elif act == "prompt":
-                    await bridge.send_prompt(msg.get("text", ""), msg.get("attachments"))
+                    await bridge.send_prompt(
+                        msg.get("text", ""),
+                        msg.get("attachments"),
+                        session_id=msg.get("sessionId"),
+                        ws=ws,
+                    )
                 elif act == "delete_session":
                     del_sid = str(msg.get("sessionId") or "").strip()
-                    if del_sid and del_sid != bridge.current_session_id and del_sid in bridge.sessions_log:
+                    cur_ws_sid = ws.session_id or bridge.current_session_id
+                    if del_sid and del_sid != cur_ws_sid and not bridge.is_sid_busy(del_sid) and del_sid in bridge.sessions_log:
                         bridge.sessions_log.pop(del_sid, None)
+                        if bridge.current_session_id == del_sid:
+                            bridge.current_session_id = cur_ws_sid
                         bridge._save_history()
-                        await bridge.broadcast(bridge.get_full_state())
+                        for c in list(bridge.clients):
+                            if c.session_id == del_sid:
+                                c.session_id = bridge.current_session_id
+                                await bridge.send_to_ws(c, bridge.get_full_state(c.session_id))
+                            else:
+                                await bridge.send_to_ws(c, bridge.get_sessions_meta_payload(c.session_id))
                 elif act == "rename_session":
                     ren_sid = str(msg.get("sessionId") or "").strip()
                     new_t = str(msg.get("title") or "").strip()[:48]
@@ -1843,7 +2358,7 @@ async def handle_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
                         rec = bridge._ensure_session_record(ren_sid, new_t)
                         rec["title"] = new_t
                         bridge._save_history()
-                        await bridge.broadcast(bridge.get_full_state())
+                        await bridge.broadcast_sessions_meta(extra={"renamedSessionId": ren_sid, "title": new_t})
                 elif act == "pin_session":
                     pin_sid = str(msg.get("sessionId") or "").strip()
                     if pin_sid:
@@ -1853,20 +2368,20 @@ async def handle_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
                         else:
                             rec["pinned"] = not bool(rec.get("pinned"))
                         bridge._save_history()
-                        await bridge.broadcast(bridge.get_full_state())
+                        await bridge.broadcast_sessions_meta()
                 elif act == "cancel":
-                    await bridge.cancel_prompt()
+                    await bridge.cancel_prompt(session_id=msg.get("sessionId"), ws=ws)
                 elif act == "new_session":
-                    await bridge.new_session()
+                    await bridge.new_session(ws=ws)
                 elif act == "switch_session":
-                    await bridge.switch_session(msg.get("sessionId", ""))
+                    await bridge.switch_session(msg.get("sessionId", ""), ws=ws)
                 elif act == "set_auto_approve":
                     bridge.auto_approve = bool(msg.get("value"))
-                    await bridge.broadcast(bridge.get_full_state())
+                    await bridge.broadcast({"type": "auto_approve_updated", "autoApprove": bridge.auto_approve})
                 elif act == "resolve_permission":
                     await bridge.resolve_permission(int(msg["rpcId"]), msg["optionId"])
                 elif act == "set_config":
-                    await bridge.set_config(msg["configId"], msg["value"])
+                    await bridge.set_config(msg["configId"], msg["value"], session_id=msg.get("sessionId"), ws=ws)
                 elif act == "backup_lkg":
                     backup_static_lkg()
                     await bridge.broadcast({"type": "toast", "message": "✅ 已保存整套前端静态资源快照 (LKG)"})
@@ -1959,7 +2474,9 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             return
 
     if path == "/ws" and headers.get("upgrade", "").lower() == "websocket":
-        await handle_ws(reader, writer, headers.get("sec-websocket-key", ""))
+        ws_q = parse_qs(parsed.query)
+        ws_req_sid = (ws_q.get("sessionId") or [""])[0].strip()
+        await handle_ws(reader, writer, headers.get("sec-websocket-key", ""), requested_sid=ws_req_sid)
         return
 
     content_len = 0
@@ -1996,7 +2513,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             _sync_build_system_info,
             check_remote,
             force_remote,
-            bool(bridge.busy),
+            bool(bridge.any_busy),
             bool(bridge.proc and bridge.proc.returncode is None),
         )
         await send_json(writer, "200 OK", info)
@@ -2007,7 +2524,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             payload = json.loads(req_body.decode("utf-8", errors="replace") or "{}")
         except Exception:
             payload = {}
-        if bridge.busy and not payload.get("force"):
+        if bridge.any_busy and not payload.get("force"):
             await send_json(writer, "409 Conflict", {"ok": False, "error": "AI 正在回复中，请等待本轮完成后再更新 agy"})
             return
         if _AGY_UPDATE_LOCK.locked():
@@ -2023,7 +2540,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             payload = json.loads(req_body.decode("utf-8", errors="replace") or "{}")
         except Exception:
             payload = {}
-        if bridge.busy and not payload.get("force"):
+        if bridge.any_busy and not payload.get("force"):
             await send_json(writer, "409 Conflict", {"ok": False, "error": "AI 正在回复中，请等回复结束后再重启服务端"})
             return
         lan_flag = " --lan" if HOST == "0.0.0.0" else ""
@@ -2075,6 +2592,21 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             limit = 25
         res = await asyncio.to_thread(search_sessions, raw_q, scope, limit, bridge.sessions_log)
         await send_json(writer, "200 OK", res)
+        return
+
+    if path == "/api/swarm/worker" and method == "GET":
+        q = parse_qs(parsed.query)
+        target_sid = (q.get("sessionId") or [""])[0].strip() or bridge.current_session_id
+        worker_name = (q.get("name") or q.get("worker") or [""])[0].strip()
+        try:
+            limit = int((q.get("limit") or ["30"])[0])
+        except ValueError:
+            limit = 30
+        if not worker_name:
+            await send_json(writer, "400 Bad Request", {"ok": False, "error": "Missing `name` query parameter"})
+            return
+        payload = await asyncio.to_thread(get_worker_trajectory, target_sid, worker_name, limit)
+        await send_json(writer, "200 OK" if payload.get("ok") else "404 Not Found", payload)
         return
 
     if path in ("/api/swarm", "/api/swarm_plus") and method == "GET":
@@ -2202,11 +2734,12 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
 
 async def main():
-    if not LKG_STATIC_DIR.is_dir() and INDEX_HTML.exists():
+    if _IS_DEFAULT_STATE_DIR and not LKG_STATIC_DIR.is_dir() and INDEX_HTML.exists():
         backup_static_lkg()
     await bridge.start()
-    asyncio.create_task(asyncio.to_thread(sync_search_index, bridge.sessions_log, False))
-    asyncio.create_task(asyncio.to_thread(ensure_translate_sidecar_daemon))
+    if _IS_DEFAULT_STATE_DIR:
+        asyncio.create_task(asyncio.to_thread(sync_search_index, bridge.sessions_log, False))
+        asyncio.create_task(asyncio.to_thread(ensure_translate_sidecar_daemon))
     server = await asyncio.start_server(handle_client, HOST, PORT, reuse_address=True)
     print(f"[READY] Antigravity ACP Cockpit listening on http://{HOST}:{PORT}", flush=True)
     stop_ev = asyncio.Event()
