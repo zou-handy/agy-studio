@@ -11,7 +11,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
-  <link rel="stylesheet" href="/styles.css?v=48" id="main-stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=80" id="main-stylesheet" />
   <title>AGY Studio</title>
 </head>
 <body>
@@ -32,6 +32,9 @@
       </div>
     </div>
     <div class="topbar-right">
+      <button class="ghost-btn no-focus-agent-input" id="live-call-btn" type="button" aria-label="AGY Live 实时语音通话" aria-pressed="false" title="AGY Live 实时语音通话（点击拨通/挂断）">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/><path class="live-wave-arc" d="M15 3a6 6 0 0 1 6 6"/></svg>
+      </button>
       <button class="ghost-btn" id="reload-app-btn" data-testid="mobile-reload-app" type="button" aria-label="刷新界面（保留草稿）" title="刷新界面（保留草稿）">
         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 -960 960 960" fill="currentColor"><path d="M481.54-180q-125.62,0-212.81-87.17T181.54-479.94t87.19-212.83T481.54-780q70.15,0 132.77,31.19t104.15,88.04V-780h60v244.61H533.85v-60h158q-31.62-57.92-87.69-91.27T481.54-720q-100,0-170,70t-70,170t70,170t170,70q77,0 139-44t87-116h63.23Q743.54-302.08 663.5-241.04T481.54-180Z"/></svg>
       </button>
@@ -49,9 +52,9 @@
     <div class="wake-operit-info">
       <div class="wake-operit-headline">
         <span class="wake-operit-dot" aria-hidden="true"></span>
-        <span id="wake-operit-title">本机引擎连接已休眠</span>
+        <span id="wake-operit-title">本机引擎连接已中断</span>
       </div>
-      <div class="wake-operit-tip" id="wake-operit-tip">拉起后切回此页将 0ms 自动重连并补发暂存消息，无需手动刷新</div>
+      <div class="wake-operit-tip" id="wake-operit-tip">若长时间未自动重连，可点按钮拉起 Operit；发送会自动暂存补发</div>
     </div>
     <a
       class="wake-operit-btn"
@@ -99,6 +102,18 @@
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
       <span>新内容</span>
     </button>
+    <button id="live-now-pill" class="no-focus-agent-input" type="button" aria-label="挂断实时语音通话" title="点击挂断 AGY Live 实时语音通话">
+      <span class="live-call-dot" aria-hidden="true"></span>
+      <span id="live-now-label">Live 通话中 · 挂断</span>
+    </button>
+    <div class="voice-rec-hud" id="voice-rec-hud" role="status" aria-live="polite" aria-hidden="true">
+      <span class="voice-rec-dot" aria-hidden="true"></span>
+      <span class="voice-rec-timer" id="voice-rec-timer">0:00</span>
+      <span class="voice-rec-bars" id="voice-rec-bars" aria-hidden="true">
+        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+      </span>
+      <span class="voice-rec-hint" id="voice-rec-hint">上滑取消</span>
+    </div>
     <!-- v29: Slash Command (/) Autocomplete Picker -->
     <div class="slash-menu" id="slash-menu" role="listbox" aria-label="斜杠命令选择器" aria-hidden="true">
       <div class="slash-menu-hdr">
@@ -111,19 +126,40 @@
       <div class="slash-menu-list" id="slash-menu-list"></div>
     </div>
     <div class="composer-capsule">
-      <div class="composer-handle-zone" id="composer-handle" aria-label="调节输入框高度">
-        <span class="composer-handle-bar"></span>
+      <div class="composer-top-strip">
+        <div class="composer-handle-zone" id="composer-handle" aria-label="调节输入框高度">
+          <span class="composer-handle-bar"></span>
+        </div>
+        <button class="ctx-pill no-focus-agent-input" id="ctx-pill" type="button" aria-label="查看当前会话上下文占用与压缩记录" title="查看当前会话上下文占用与压缩记录" style="display:none">
+          <span class="ctx-pill-ring" id="ctx-pill-ring" aria-hidden="true"></span>
+          <span class="ctx-pill-pct" id="ctx-pill-pct">0%</span>
+          <span class="ctx-pill-cp" id="ctx-pill-cp" style="display:none"></span>
+        </button>
       </div>
       <div class="composer-quotes" id="composer-quotes" aria-live="polite"></div>
       <div class="composer-attachments" id="composer-attachments" aria-live="polite"></div>
       <textarea id="prompt-input" rows="1" placeholder="给 Antigravity 发送消息…"></textarea>
+      <button class="voice-hold-btn no-focus-agent-input" id="voice-hold-btn" type="button" aria-label="按住说话">
+        <svg class="voice-hold-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="9" y1="21" x2="15" y2="21"/></svg>
+        <span id="voice-hold-label">按住 说话</span>
+      </button>
       <div class="composer-toolbar">
         <div class="composer-chips no-focus-agent-input">
           <button class="attach-circle-btn no-focus-agent-input" id="attach-btn" type="button" aria-label="添加图片或文件" title="上传图片或文件">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           </button>
           <input type="file" id="file-input" multiple accept="image/*,.pdf,.txt,.md,.json,.py,.js,.ts,.html,.csv,.log,.yaml,.yml" hidden />
-          <button class="attach-circle-btn slash-circle-btn no-focus-agent-input" id="slash-btn" type="button" aria-label="斜杠命令" title="斜杠命令 (/)" aria-expanded="false" aria-controls="slash-menu">/</button>
+          <button class="attach-circle-btn slash-circle-btn no-focus-agent-input" id="slash-btn" type="button" aria-label="插入或取消 /swarm 小蜜蜂命令" title="一键插入 / 取消 /swarm 小蜜蜂（输入框键入 / 仍可展开全部斜杠命令）" aria-pressed="false">
+            <svg class="swarm-shortcut-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9.5 6.5 7.5 4"/>
+              <path d="M14.5 6.5 16.5 4"/>
+              <path d="M9 10.5C6 8.2 3.2 9.4 3.5 12.2c.3 2.2 2.8 2.8 5.2 2"/>
+              <path d="M15 10.5c3-2.3 5.8-1.1 5.5 1.7-.3 2.2-2.8 2.8-5.2 2"/>
+              <rect x="8.5" y="7" width="7" height="12.5" rx="3.5"/>
+              <line x1="8.8" y1="11.3" x2="15.2" y2="11.3"/>
+              <line x1="8.8" y1="15" x2="15.2" y2="15"/>
+            </svg>
+          </button>
           <button class="model-badge no-focus-agent-input" id="model-badge" type="button" aria-label="切换模型与查看额度">
             <span id="model-badge-text">Model</span>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
@@ -133,6 +169,10 @@
           <button class="stop-pill-btn no-focus-agent-input" id="stop-btn" type="button" aria-label="停止生成">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
             <span>停止</span>
+          </button>
+          <button class="attach-circle-btn voice-toggle-btn no-focus-agent-input" id="voice-mode-toggle-btn" type="button" aria-label="切换语音输入" aria-pressed="false" title="切换按住说话（原声语音条）">
+            <svg class="voice-ico-mic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="9" y1="21" x2="15" y2="21"/></svg>
+            <svg class="voice-ico-kbd" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"/></svg>
           </button>
           <button class="send-circle disabled no-focus-agent-input" id="send-btn" type="button" aria-label="发送"></button>
         </div>
@@ -176,10 +216,10 @@
         <div class="session-list" id="session-list"></div>
       </div>
 
-      <!-- System Version & Server Ops Footer (v46) -->
+      <!-- System Version & Server Ops Footer -->
       <div class="sidebar-footer" id="sidebar-footer">
         <div class="sys-ver-row">
-          <span class="sys-ver-text" id="sys-ver-text">Studio v46 · agy …</span>
+          <span class="sys-ver-text" id="sys-ver-text">Studio v77 · agy …</span>
           <span class="sys-status-badge" id="sys-status-badge" style="display:none"></span>
         </div>
         <div class="sys-ops-row">
@@ -192,11 +232,23 @@
             <span id="sys-restart-label">重启服务端</span>
           </button>
         </div>
+        <div class="sys-ops-row sys-ops-row-blackout">
+          <button class="sys-op-btn sys-blackout-btn" id="sys-blackout-btn" type="button" data-blackout-state="idle" title="物理熄灭 OLED 屏幕但维持系统逻辑亮屏与不断网；按两下电源键或点网页按钮随时复亮">
+            <span class="sys-blackout-main">
+              <span class="sys-op-ico sys-blackout-ico" id="sys-blackout-ico" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+              </span>
+              <span id="sys-blackout-label">熄屏挂机</span>
+            </span>
+            <span class="sys-blackout-hint" id="sys-blackout-hint">保持在线</span>
+          </button>
+        </div>
+        <div class="sys-blackout-tip" id="sys-blackout-tip" style="display:none">按两下电源键或点网页按钮随时复亮</div>
       </div>
     </aside>
   </div>
 
-  <!-- Local Static Tools Modal (#miniapps-drawer, opened via /apps, /tabs, /canvas) -->
+  <!-- Local Static Tools Modal (#miniapps-drawer, opened via /apps, /tabs) -->
   <div class="miniapps-backdrop" id="miniapps-drawer">
     <div class="miniapps-modal">
       <div class="miniapps-topbar">
@@ -249,7 +301,7 @@
             <span class="miniapps-title swarm-title-text" id="swarm-drawer-title">🐝 小蜜蜂实时思维链</span>
           </div>
           <div class="swarm-topbar-right">
-            <span class="link-health-tag online" id="swarm-conn-pill">WS 正常 · ACP 存活</span>
+            <span class="link-health-tag swarm-conn-chip online" id="swarm-conn-pill" title="WS 正常 · ACP 存活">已连接</span>
             <button class="ghost-btn" id="swarm-close-btn" type="button" aria-label="关闭蜂群看板">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
             </button>
@@ -330,6 +382,7 @@
       <!-- View B: Flat Google Usage Detail View (< 额度用量) -->
       <div class="mq-view mq-usage-view" id="mq-usage-view" style="display:none">
         <div class="mq-usage-scroll" id="mq-usage-scroll">
+          <div class="mq-ctx-section" id="mq-ctx-section"></div>
           <div class="mq-usage-groups" id="mq-usage-groups"></div>
         </div>
       </div>
@@ -419,6 +472,6 @@
 
 <script src="/vendor/katex/katex.min.js"></script>
 <script src="/vendor/hljs/highlight.min.js"></script>
-<script src="/app.js?v=48"></script>
+<script src="/app.js?v=80"></script>
 </body>
 </html>
