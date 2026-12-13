@@ -11,7 +11,7 @@
   <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
-  <link rel="stylesheet" href="/styles.css?v=80" id="main-stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=86" id="main-stylesheet" />
   <title>AGY Studio</title>
 </head>
 <body>
@@ -125,6 +125,17 @@
       </div>
       <div class="slash-menu-list" id="slash-menu-list"></div>
     </div>
+    <!-- v85: Cross-Session Reference (@) Autocomplete Picker -->
+    <div class="slash-menu mention-menu" id="mention-menu" role="listbox" aria-label="跨会话引用选择器" aria-hidden="true">
+      <div class="slash-menu-hdr">
+        <div class="slash-menu-title-wrap">
+          <span class="slash-menu-title">@ 引用历史会话</span>
+          <span class="slash-menu-count" id="mention-menu-count"></span>
+        </div>
+        <button class="slash-menu-close no-focus-agent-input" id="mention-menu-close" type="button" aria-label="关闭会话引用列表">×</button>
+      </div>
+      <div class="slash-menu-list mention-menu-list" id="mention-menu-list"></div>
+    </div>
     <div class="composer-capsule">
       <div class="composer-top-strip">
         <div class="composer-handle-zone" id="composer-handle" aria-label="调节输入框高度">
@@ -218,8 +229,37 @@
 
       <!-- System Version & Server Ops Footer -->
       <div class="sidebar-footer" id="sidebar-footer">
+        <!-- v85: Cloud Stealth Portal Inbox Daemon Toggle & On-Duty Session Binding -->
+        <div class="portal-inbox-card" id="portal-inbox-card" data-portal-state="stale">
+          <div class="portal-inbox-row">
+            <div class="portal-inbox-main">
+              <span class="portal-status-dot" id="portal-status-dot" aria-hidden="true"></span>
+              <span class="portal-inbox-title"><span class="portal-cloud-ico" aria-hidden="true">☁️</span> 云端接单</span>
+              <span class="portal-rooms-tag" id="portal-rooms-tag">待重启</span>
+              <span class="portal-pending-badge" id="portal-pending-badge" style="display:none"></span>
+            </div>
+            <button
+              class="portal-switch"
+              id="portal-inbox-toggle"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              aria-label="开启或关闭云端接单守护"
+              title="开启 / 关闭机房云端派单守护（关闭时自动清空云端未取旧单）"
+            ><span class="portal-switch-thumb"></span></button>
+          </div>
+          <div class="portal-inbox-subrow">
+            <span class="portal-bind-label" id="portal-bind-label" title="云端派单默认落入的会话">值班: 跟随当前会话</span>
+            <button
+              class="portal-bind-btn"
+              id="portal-bind-btn"
+              type="button"
+              title="将当前会话绑定为云端派单专属值班会话"
+            >绑当前会话</button>
+          </div>
+        </div>
         <div class="sys-ver-row">
-          <span class="sys-ver-text" id="sys-ver-text">Studio v77 · agy …</span>
+          <span class="sys-ver-text" id="sys-ver-text">Studio v85 · agy …</span>
           <span class="sys-status-badge" id="sys-status-badge" style="display:none"></span>
         </div>
         <div class="sys-ops-row">
@@ -233,17 +273,21 @@
           </button>
         </div>
         <div class="sys-ops-row sys-ops-row-blackout">
-          <button class="sys-op-btn sys-blackout-btn" id="sys-blackout-btn" type="button" data-blackout-state="idle" title="物理熄灭 OLED 屏幕但维持系统逻辑亮屏与不断网；按两下电源键或点网页按钮随时复亮">
-            <span class="sys-blackout-main">
-              <span class="sys-op-ico sys-blackout-ico" id="sys-blackout-ico" aria-hidden="true">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-              </span>
-              <span id="sys-blackout-label">熄屏挂机</span>
+          <button class="sys-op-btn sys-blackout-btn" id="sys-blackout-btn" type="button" data-blackout-state="idle" aria-pressed="false" title="一键物理熄灭 OLED 屏幕但维持系统逻辑亮屏与不断网；按左侧键立即复亮，或按电源键等2.5秒再唤醒">
+            <span class="sys-op-ico sys-blackout-ico" id="sys-blackout-ico" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
             </span>
-            <span class="sys-blackout-hint" id="sys-blackout-hint">保持在线</span>
+            <span class="sys-op-label" id="sys-blackout-label">熄屏挂机</span>
+          </button>
+          <button class="sys-op-btn sys-autosleep-btn" id="sys-autosleep-btn" type="button" data-autosleep-state="idle" aria-pressed="false" title="一键开启完事真息屏并立即熄屏挂机；所有会话、队列与小蜜蜂全部空闲后自动恢复30分钟息屏并真息屏（一次性）；按左侧键立即复亮，或按电源键等2.5秒再唤醒">
+            <span class="sys-op-ico sys-autosleep-ico" id="sys-autosleep-ico" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h6l-6 7h6"/><path d="M11 11h5l-5 6h5"/><path d="M17 4h5l-5 5h5"/></svg>
+            </span>
+            <span class="sys-op-label" id="sys-autosleep-label">完事真息屏</span>
           </button>
         </div>
-        <div class="sys-blackout-tip" id="sys-blackout-tip" style="display:none">按两下电源键或点网页按钮随时复亮</div>
+        <div class="sys-blackout-tip" id="sys-blackout-tip" style="display:none">按左侧键立即复亮，或按电源键等2.5秒再唤醒</div>
+        <div class="sys-blackout-tip sys-autosleep-tip" id="sys-autosleep-tip" style="display:none"></div>
       </div>
     </aside>
   </div>
@@ -472,6 +516,6 @@
 
 <script src="/vendor/katex/katex.min.js"></script>
 <script src="/vendor/hljs/highlight.min.js"></script>
-<script src="/app.js?v=80"></script>
+<script src="/app.js?v=86"></script>
 </body>
 </html>

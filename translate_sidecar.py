@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 
 try:
     import requests
@@ -123,9 +124,18 @@ def _save_cache_locked(force: bool = False) -> None:
             "updatedAt": int(time.time()),
             "entries": dict(_MEM_CACHE),
         }
-        tmp = CACHE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
-        os.replace(tmp, CACHE_FILE)
+        tmp = CACHE_FILE.with_name(
+            f".{CACHE_FILE.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
+        )
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
+            os.replace(tmp, CACHE_FILE)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         _LAST_DISK_FLUSH = now
         _DIRTY_COUNT = 0
     except Exception as e:
